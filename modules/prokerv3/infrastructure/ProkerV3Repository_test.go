@@ -148,3 +148,98 @@ func TestProkerV3Repository_GetAll_StrictUnitScopeForUserRole(t *testing.T) {
 		}
 	})
 }
+
+func TestProkerV3Repository_GetUnitPaguSummary_StrictByIdFakultasUnit(t *testing.T) {
+	dsn := os.Getenv("TEST_MYSQL_DSN")
+	if dsn == "" {
+		dsn = "root:@tcp(127.0.0.1:3307)/unpak_sijamu_server2?charset=utf8mb4&parseTime=true&loc=Local"
+	}
+	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Skipf("skipping mysql repository test: %v", err)
+	}
+
+	repo := NewProkerV3Repository(db)
+	ctx := context.Background()
+
+	// ILMU KOMPUTER S1 (id=25) tidak boleh tercampur dengan ILMU KOMPUTER S2 (id=126)
+	var expected25 float64
+	if err := db.Raw(`
+		SELECT COALESCE(SUM(COALESCE(ar.total, ar.qty_satuan * ar.qty_paket * ar.sbu, 0)), 0)
+		FROM aktivitasv2_rab ar
+		WHERE ar.id_aktivitasv2 IN (
+			SELECT a.id FROM aktivitasv2 a
+			WHERE a.id_fakultas_unit = 25 AND COALESCE(a.beban_yayasan, 0) = 0 AND COALESCE(a.is_batal, 0) = 0
+		)
+	`).Scan(&expected25).Error; err != nil {
+		t.Fatalf("expected sum query failed: %v", err)
+	}
+
+	res25, err := repo.GetUnitPaguSummary(ctx, "2027", "25", "")
+	if err != nil {
+		t.Fatalf("GetUnitPaguSummary(25) failed: %v", err)
+	}
+	if res25.IdFakultasUnit != 25 || res25.TotalAnggaran != expected25 || res25.TotalRealisasi != expected25 {
+		t.Fatalf("unit 25 mismatch: expected anggaran/realisasi=%.0f, got %+v", expected25, res25)
+	}
+	if res25.HasPagu && res25.Pagu >= res25.TotalAnggaran && res25.IsMelebihiPagu {
+		t.Fatalf("unit 25 should not exceed pagu: %+v", res25)
+	}
+
+	// ILMU KOMPUTER S2 (id=126) tidak boleh ikut menarik pagu ataupun anggaran milik S1 (id=25)
+	var expected126 float64
+	if err := db.Raw(`
+		SELECT COALESCE(SUM(COALESCE(ar.total, ar.qty_satuan * ar.qty_paket * ar.sbu, 0)), 0)
+		FROM aktivitasv2_rab ar
+		WHERE ar.id_aktivitasv2 IN (
+			SELECT a.id FROM aktivitasv2 a
+			WHERE a.id_fakultas_unit = 126 AND COALESCE(a.beban_yayasan, 0) = 0 AND COALESCE(a.is_batal, 0) = 0
+		)
+	`).Scan(&expected126).Error; err != nil {
+		t.Fatalf("expected sum 126 query failed: %v", err)
+	}
+
+	res126, err := repo.GetUnitPaguSummary(ctx, "2027", "126", "")
+	if err != nil {
+		t.Fatalf("GetUnitPaguSummary(126) failed: %v", err)
+	}
+	if res126.IdFakultasUnit != 126 || res126.TotalAnggaran != expected126 {
+		t.Fatalf("unit 126 mismatch: expected anggaran=%.0f, got %+v", expected126, res126)
+	}
+	if res126.HasPagu && res126.Pagu == res25.Pagu && res25.HasPagu {
+		t.Fatalf("unit 126 should not inherit unit 25 pagu: %+v", res126)
+	}
+
+	// Cek realisasi override pada transaksi rollback
+	tx := db.Begin()
+	if tx.Error != nil {
+		t.Fatalf("begin tx failed: %v", tx.Error)
+	}
+	defer tx.Rollback()
+
+	var sampleAkt struct {
+		ID  uint
+		Sum float64
+	}
+	if err := tx.Raw(`
+		SELECT a.id, COALESCE(SUM(COALESCE(ar.total, ar.qty_satuan * ar.qty_paket * ar.sbu, 0)), 0) AS sum
+		FROM aktivitasv2 a
+		JOIN aktivitasv2_rab ar ON ar.id_aktivitasv2 = a.id
+		WHERE a.id_fakultas_unit = 25 AND COALESCE(a.beban_yayasan, 0) = 0 AND COALESCE(a.is_batal, 0) = 0
+		GROUP BY a.id
+		LIMIT 1
+	`).Scan(&sampleAkt).Error; err == nil && sampleAkt.ID > 0 {
+		newReal := sampleAkt.Sum - 100000
+		if err := tx.Exec("UPDATE aktivitasv2 SET realisasi = ? WHERE id = ?", newReal, sampleAkt.ID).Error; err != nil {
+			t.Fatalf("update realisasi failed: %v", err)
+		}
+		txRepo := NewProkerV3Repository(tx)
+		resReal, err := txRepo.GetUnitPaguSummary(ctx, "2027", "25", "")
+		if err != nil {
+			t.Fatalf("GetUnitPaguSummary with realisasi failed: %v", err)
+		}
+		if !resReal.HasRealisasi || !resReal.HasRealDiff || resReal.TotalRealisasi != expected25-100000 {
+			t.Fatalf("realisasi adjustment mismatch: expected %.0f, got %+v", expected25-100000, resReal)
+		}
+	}
+}

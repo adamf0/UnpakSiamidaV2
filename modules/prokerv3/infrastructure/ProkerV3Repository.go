@@ -65,6 +65,83 @@ func (r *ProkerV3Repository) GetByUuid(ctx context.Context, uid uuid.UUID) (*dom
 	return &row, nil
 }
 
+func (r *ProkerV3Repository) getUnitPaguValue(ctx context.Context, fuId int, fuName, tahun string) (float64, bool) {
+	if fuId <= 0 && fuName == "" {
+		return 0, false
+	}
+	var paguRow struct {
+		Pagu float64
+	}
+	q := r.db.WithContext(ctx).Table("pagu_anggaran").Select("pagu").Where("tahun = ?", tahun)
+	if fuId > 0 {
+		q = q.Where(
+			"(id_fakultas_unit = ? OR ((id_fakultas_unit IS NULL OR id_fakultas_unit = 0) AND fakultas_unit IS NOT NULL AND fakultas_unit != '' AND (fakultas_unit = ? OR fakultas_unit = ?)))",
+			fuId, strconv.Itoa(fuId), fuName,
+		)
+	} else {
+		q = q.Where("fakultas_unit = ?", fuName)
+	}
+	errPagu := q.Order("id DESC").Limit(1).Scan(&paguRow).Error
+	if errPagu == nil && paguRow.Pagu > 0 {
+		return paguRow.Pagu, true
+	}
+	return 0, false
+}
+
+func (r *ProkerV3Repository) sumUnitAnggaranRealisasi(ctx context.Context, fuId int, tahun string) (float64, float64, bool) {
+	if fuId <= 0 {
+		return 0, 0, false
+	}
+
+	var totalAnggaran float64
+	_ = r.db.WithContext(ctx).Raw(`
+		SELECT COALESCE(SUM(COALESCE(ar.total, ar.qty_satuan * ar.qty_paket * ar.sbu, 0)), 0)
+		FROM aktivitasv2_rab ar
+		WHERE ar.id_aktivitasv2 IN (
+			SELECT a.id
+			FROM aktivitasv2 a
+			LEFT JOIN matrix_proker mp ON mp.id = a.id_matrik_proker
+			LEFT JOIN mata_programv2 p ON p.id = mp.id_mata_program
+			LEFT JOIN master_tahun mt ON mt.id = p.id_master_tahun
+			WHERE COALESCE(a.id_fakultas_unit, mp.id_fakultas_unit) = ?
+			  AND COALESCE(a.beban_yayasan, 0) = 0
+			  AND COALESCE(a.is_batal, 0) = 0
+			  AND (mp.id IS NULL OR mp.deleted_at IS NULL)
+			  AND (mt.tahun IS NULL OR mt.tahun = '' OR mt.tahun = ?)
+		)
+	`, fuId, tahun).Scan(&totalAnggaran).Error
+
+	var realRow struct {
+		TotalRealisasi float64 `gorm:"column:total_realisasi"`
+		CountRealisasi int     `gorm:"column:count_realisasi"`
+	}
+	_ = r.db.WithContext(ctx).Raw(`
+		SELECT
+			COALESCE(SUM(
+				CASE
+					WHEN a.realisasi IS NOT NULL THEN a.realisasi
+					ELSE COALESCE((
+						SELECT SUM(COALESCE(ar.total, ar.qty_satuan * ar.qty_paket * ar.sbu, 0))
+						FROM aktivitasv2_rab ar
+						WHERE ar.id_aktivitasv2 = a.id
+					), 0)
+				END
+			), 0) AS total_realisasi,
+			COALESCE(SUM(CASE WHEN a.realisasi IS NOT NULL THEN 1 ELSE 0 END), 0) AS count_realisasi
+		FROM aktivitasv2 a
+		LEFT JOIN matrix_proker mp ON mp.id = a.id_matrik_proker
+		LEFT JOIN mata_programv2 p ON p.id = mp.id_mata_program
+		LEFT JOIN master_tahun mt ON mt.id = p.id_master_tahun
+		WHERE COALESCE(a.id_fakultas_unit, mp.id_fakultas_unit) = ?
+		  AND COALESCE(a.beban_yayasan, 0) = 0
+		  AND COALESCE(a.is_batal, 0) = 0
+		  AND (mp.id IS NULL OR mp.deleted_at IS NULL)
+		  AND (mt.tahun IS NULL OR mt.tahun = '' OR mt.tahun = ?)
+	`, fuId, tahun).Scan(&realRow).Error
+
+	return totalAnggaran, realRow.TotalRealisasi, realRow.CountRealisasi > 0
+}
+
 func (r *ProkerV3Repository) populatePaguInfo(ctx context.Context, item *domain.ProkerV3Default) {
 	if item == nil {
 		return
@@ -79,31 +156,17 @@ func (r *ProkerV3Repository) populatePaguInfo(ctx context.Context, item *domain.
 		tahun = "2026"
 	}
 
-	var paguRow struct {
-		Pagu float64
-	}
-	errPagu := r.db.WithContext(ctx).Table("pagu_anggaran").
-		Select("pagu").
-		Where("tahun = ? AND (id_fakultas_unit = ? OR (fakultas_unit IS NOT NULL AND fakultas_unit != '' AND (fakultas_unit = ? OR fakultas_unit = ?)))", tahun, fuId, strconv.Itoa(fuId), fuName).
-		Order("id DESC").
-		Limit(1).
-		Scan(&paguRow).Error
-
-	if errPagu == nil && paguRow.Pagu > 0 {
-		nomPagu := paguRow.Pagu
+	if nomPagu, hasPagu := r.getUnitPaguValue(ctx, fuId, fuName, tahun); hasPagu {
 		item.HasPagu = true
 		item.PaguUnit = nomPagu
 
 		// Hitung total anggaran akumulatif unit pada tahun tersebut (hanya non-yayasan dan tidak batal)
 		// Prioritaskan bagian realisasi jika ada, fallback ke total rincian RAB jika belum ada realisasi
-		var totalUnitAnggaran float64
-		_ = r.db.WithContext(ctx).Table("aktivitasv2 a").
-			Joins("JOIN matrix_proker mp ON mp.id = a.id_matrik_proker").
-			Joins("LEFT JOIN mata_programv2 p ON p.id = mp.id_mata_program").
-			Joins("LEFT JOIN master_tahun mt ON mt.id = p.id_master_tahun").
-			Where("mp.deleted_at IS NULL AND (mp.id_fakultas_unit = ? OR (SELECT fu2.nama_fak_prod_unit FROM v_fakultas_unit fu2 WHERE fu2.id = mp.id_fakultas_unit) = ?) AND COALESCE(mt.tahun, '2026') = ? AND COALESCE(a.is_batal, 0) = 0 AND COALESCE(a.beban_yayasan, 0) = 0", fuId, fuName, tahun).
-			Select("COALESCE(SUM(CASE WHEN a.realisasi IS NOT NULL THEN a.realisasi ELSE COALESCE((SELECT SUM(COALESCE(r2.total, r2.qty_satuan * r2.qty_paket * r2.sbu, 0)) FROM aktivitasv2_rab r2 WHERE r2.id_aktivitasv2 = a.id), 0) END), 0)").
-			Scan(&totalUnitAnggaran).Error
+		totalAnggaran, totalRealisasi, hasRealisasi := r.sumUnitAnggaranRealisasi(ctx, fuId, tahun)
+		totalUnitAnggaran := totalAnggaran
+		if hasRealisasi {
+			totalUnitAnggaran = totalRealisasi
+		}
 
 		item.TotalAnggaranUnit = totalUnitAnggaran
 		if totalUnitAnggaran > nomPagu && !item.IsBatal {
@@ -2986,15 +3049,26 @@ func (r *ProkerV3Repository) GetUnitPaguSummary(ctx context.Context, tahun strin
 			ID              int    `gorm:"column:id"`
 			NamaFakProdUnit string `gorm:"column:nama_fak_prod_unit"`
 		}
-		_ = r.db.WithContext(ctx).Table("v_fakultas_unit").
-			Where("id = ? OR nama_fak_prod_unit = ?", reqFu, reqFu).
-			First(&fuRow).Error
+		if parsed, err := strconv.Atoi(reqFu); err == nil && parsed > 0 {
+			_ = r.db.WithContext(ctx).Table("v_fakultas_unit").
+				Where("id = ?", parsed).
+				First(&fuRow).Error
+			if fuRow.ID == 0 {
+				fuId = parsed
+			}
+		} else if _, err := uuid.Parse(reqFu); err == nil {
+			_ = r.db.WithContext(ctx).Table("v_fakultas_unit").
+				Where("uuid = ?", reqFu).
+				First(&fuRow).Error
+		} else {
+			_ = r.db.WithContext(ctx).Table("v_fakultas_unit").
+				Where("nama_fak_prod_unit = ?", reqFu).
+				First(&fuRow).Error
+		}
 
 		if fuRow.ID > 0 {
 			fuId = fuRow.ID
 			fuName = fuRow.NamaFakProdUnit
-		} else if parsed, err := strconv.Atoi(reqFu); err == nil {
-			fuId = parsed
 		}
 	}
 
@@ -3004,52 +3078,8 @@ func (r *ProkerV3Repository) GetUnitPaguSummary(ctx context.Context, tahun strin
 		}
 	}
 
-	var paguRow struct {
-		Pagu float64
-	}
-	errPagu := r.db.WithContext(ctx).Table("pagu_anggaran").
-		Select("pagu").
-		Where("tahun = ? AND (id_fakultas_unit = ? OR (fakultas_unit IS NOT NULL AND fakultas_unit != '' AND (fakultas_unit = ? OR fakultas_unit = ?)))", tahun, fuId, strconv.Itoa(fuId), fuName).
-		Order("id DESC").
-		Limit(1).
-		Scan(&paguRow).Error
-
-	hasPagu := errPagu == nil && paguRow.Pagu > 0
-	paguVal := float64(0)
-	if hasPagu {
-		paguVal = paguRow.Pagu
-	}
-
-	var prokers []struct {
-		ID             uint    `gorm:"column:id"`
-		TotAnggaran    float64 `gorm:"column:tot_anggaran"`
-		TotRealisasi   float64 `gorm:"column:tot_realisasi"`
-		CountRealisasi int     `gorm:"column:count_realisasi"`
-	}
-
-	_ = r.db.WithContext(ctx).Table("matrix_proker mp").
-		Select(`
-			mp.id,
-			COALESCE((SELECT SUM(COALESCE(r.total, r.qty_satuan * r.qty_paket * r.sbu, 0)) FROM aktivitasv2_rab r JOIN aktivitasv2 a ON a.id = r.id_aktivitasv2 WHERE a.id_matrik_proker = mp.id AND COALESCE(a.is_batal, 0) = 0 AND COALESCE(a.beban_yayasan, 0) = 0), 0) as tot_anggaran,
-			COALESCE((SELECT SUM(CASE WHEN a.realisasi IS NOT NULL THEN a.realisasi ELSE COALESCE((SELECT SUM(COALESCE(r2.total, r2.qty_satuan * r2.qty_paket * r2.sbu, 0)) FROM aktivitasv2_rab r2 WHERE r2.id_aktivitasv2 = a.id), 0) END) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp.id AND COALESCE(a.is_batal, 0) = 0 AND COALESCE(a.beban_yayasan, 0) = 0), 0) as tot_realisasi,
-			COALESCE((SELECT COUNT(*) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp.id AND a.realisasi IS NOT NULL AND COALESCE(a.is_batal, 0) = 0 AND COALESCE(a.beban_yayasan, 0) = 0), 0) as count_realisasi
-		`).
-		Joins("LEFT JOIN mata_programv2 p ON p.id = mp.id_mata_program").
-		Joins("LEFT JOIN master_tahun mt ON mt.id = p.id_master_tahun").
-		Where("mp.deleted_at IS NULL AND (mp.id_fakultas_unit = ? OR (SELECT fu2.nama_fak_prod_unit FROM v_fakultas_unit fu2 WHERE fu2.id = mp.id_fakultas_unit) = ?) AND COALESCE(mt.tahun, '') = ?", fuId, fuName, tahun).
-		Scan(&prokers).Error
-
-	totalAnggaran := float64(0)
-	totalRealisasi := float64(0)
-	hasAnyRealisasi := false
-
-	for _, p := range prokers {
-		totalAnggaran += p.TotAnggaran
-		totalRealisasi += p.TotRealisasi
-		if p.CountRealisasi > 0 {
-			hasAnyRealisasi = true
-		}
-	}
+	paguVal, hasPagu := r.getUnitPaguValue(ctx, fuId, fuName, tahun)
+	totalAnggaran, totalRealisasi, hasAnyRealisasi := r.sumUnitAnggaranRealisasi(ctx, fuId, tahun)
 
 	hasRealDiff := hasAnyRealisasi && (totalRealisasi != totalAnggaran)
 	effectiveTotal := totalRealisasi
