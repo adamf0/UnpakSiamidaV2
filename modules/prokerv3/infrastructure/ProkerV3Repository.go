@@ -2628,6 +2628,7 @@ func (r *ProkerV3Repository) GetCoa(ctx context.Context, search string) ([]domai
 	query := targetDB.WithContext(ctx).Table(tableName).
 		Select("DISTINCT " + combinedNoAkun + " as no_akun, TRIM(nama_akun_id) as nama_akun").
 		Where("LENGTH(TRIM(no_akun)) >= 6").
+		Where("TRIM(no_akun) LIKE '5___%' AND kode_unit = 0").
 		Where("nama_akun_id IS NOT NULL AND TRIM(nama_akun_id) != ''")
 
 	if search != "" {
@@ -3329,6 +3330,11 @@ func (r *ProkerV3Repository) GetDashboardProkerMonitoring(ctx context.Context, f
 		Id                    uint       `gorm:"column:id"`
 		UUID                  string     `gorm:"column:uuid"`
 		IdMatrikProker        uint       `gorm:"column:id_matrik_proker"`
+		IdFakultasUnit        *uint64    `gorm:"column:id_fakultas_unit"`
+		UuidFakultasUnit      string     `gorm:"column:uuid_fakultas_unit"`
+		NamaFakultasUnit      string     `gorm:"column:nama_fakultas_unit"`
+		TypeFakultasUnit      string     `gorm:"column:type_fakultas_unit"`
+		JenjangFakultasUnit   string     `gorm:"column:jenjang_fakultas_unit"`
 		Aktivitas             string     `gorm:"column:aktivitas"`
 		PIC                   string     `gorm:"column:pic"`
 		Capaian               string     `gorm:"column:capaian"`
@@ -3348,10 +3354,11 @@ func (r *ProkerV3Repository) GetDashboardProkerMonitoring(ctx context.Context, f
 
 	var aktivitasIDs []uint
 	if len(prokerIDs) > 0 {
-		_ = r.db.WithContext(ctx).Table("aktivitasv2").
-			Select("id, uuid, id_matrik_proker, aktivitas, pic, capaian, realisasi, COALESCE(catatan_revisi_anggaran, '') as catatan_revisi_anggaran, terima_anggaran_at, pencairan, COALESCE(status_evaluator, status_verifikator, 'diajukan') as status, '' as status_anggaran, status_upml, status_upmf, status_upms, status_lpm, is_batal, COALESCE(catatan_batal, '') as catatan_batal").
-			Where("id_matrik_proker IN (?)", prokerIDs).
-			Order("id ASC").
+		_ = r.db.WithContext(ctx).Table("aktivitasv2 a").
+			Select("a.id, a.uuid, a.id_matrik_proker, a.id_fakultas_unit, COALESCE(afu.uuid, '') as uuid_fakultas_unit, TRIM(COALESCE(afu.nama_fak_prod_unit, '')) as nama_fakultas_unit, COALESCE(afu.type, '') as type_fakultas_unit, COALESCE(afu.jenjang, '') as jenjang_fakultas_unit, a.aktivitas, a.pic, a.capaian, a.realisasi, COALESCE(a.catatan_revisi_anggaran, '') as catatan_revisi_anggaran, a.terima_anggaran_at, a.pencairan, COALESCE(a.status_evaluator, a.status_verifikator, 'diajukan') as status, '' as status_anggaran, a.status_upml, a.status_upmf, a.status_upms, a.status_lpm, a.is_batal, COALESCE(a.catatan_batal, '') as catatan_batal").
+			Joins("LEFT JOIN v_fakultas_unit afu ON a.id_fakultas_unit = afu.id").
+			Where("a.id_matrik_proker IN (?)", prokerIDs).
+			Order("a.id ASC").
 			Scan(&rawAktivitas).Error
 
 		for _, a := range rawAktivitas {
@@ -3516,9 +3523,18 @@ func (r *ProkerV3Repository) GetDashboardProkerMonitoring(ctx context.Context, f
 			timelineItems = []domain.DashboardMonitoringTimelineItem{}
 		}
 
+		aktUnitLabel := strings.TrimSpace(a.NamaFakultasUnit)
+		if a.TypeFakultasUnit == "prodi" && a.JenjangFakultasUnit != "" && !strings.Contains(strings.ToUpper(aktUnitLabel), "("+strings.ToUpper(a.JenjangFakultasUnit)+")") {
+			aktUnitLabel = fmt.Sprintf("%s (%s)", aktUnitLabel, strings.ToUpper(a.JenjangFakultasUnit))
+		}
+
 		aktItem := domain.DashboardMonitoringAktivitas{
 			ID:                    a.Id,
 			UUID:                  a.UUID,
+			IdFakultasUnit:        a.IdFakultasUnit,
+			UuidFakultasUnit:      a.UuidFakultasUnit,
+			NamaFakultasUnit:      aktUnitLabel,
+			TypeFakultasUnit:      a.TypeFakultasUnit,
 			Aktivitas:             a.Aktivitas,
 			PIC:                   a.PIC,
 			Capaian:               a.Capaian,
@@ -3694,6 +3710,11 @@ func (r *ProkerV3Repository) GetSankeyData(ctx context.Context, tahun string) (*
 		ID                    uint     `gorm:"column:id"`
 		UUID                  string   `gorm:"column:uuid"`
 		IdMatrikProker        uint     `gorm:"column:id_matrik_proker"`
+		IdFakultasUnit        *uint64  `gorm:"column:id_fakultas_unit"`
+		UuidFakultasUnit      string   `gorm:"column:uuid_fakultas_unit"`
+		NamaFakultasUnit      string   `gorm:"column:nama_fakultas_unit"`
+		TypeFakultasUnit      string   `gorm:"column:type_fakultas_unit"`
+		JenjangFakultasUnit   string   `gorm:"column:jenjang_fakultas_unit"`
 		Aktivitas             string   `gorm:"column:aktivitas"`
 		PIC                   string   `gorm:"column:pic"`
 		Realisasi             *float64 `gorm:"column:realisasi"`
@@ -3705,10 +3726,11 @@ func (r *ProkerV3Repository) GetSankeyData(ctx context.Context, tahun string) (*
 	}
 	var aktivitasIDs []uint
 	if len(prokerIDs) > 0 {
-		_ = r.db.WithContext(ctx).Table("aktivitasv2").
-			Select("id, uuid, id_matrik_proker, aktivitas, pic, realisasi, pencairan, COALESCE(catatan_revisi_anggaran, '') as catatan_revisi_anggaran, COALESCE(status_evaluator, status_verifikator, 'diajukan') as status, is_batal, COALESCE(catatan_batal, '') as catatan_batal").
-			Where("id_matrik_proker IN (?)", prokerIDs).
-			Order("id ASC").
+		_ = r.db.WithContext(ctx).Table("aktivitasv2 a").
+			Select("a.id, a.uuid, a.id_matrik_proker, a.id_fakultas_unit, COALESCE(afu.uuid, '') as uuid_fakultas_unit, TRIM(COALESCE(afu.nama_fak_prod_unit, '')) as nama_fakultas_unit, COALESCE(afu.type, '') as type_fakultas_unit, COALESCE(afu.jenjang, '') as jenjang_fakultas_unit, a.aktivitas, a.pic, a.realisasi, a.pencairan, COALESCE(a.catatan_revisi_anggaran, '') as catatan_revisi_anggaran, COALESCE(a.status_evaluator, a.status_verifikator, 'diajukan') as status, a.is_batal, COALESCE(a.catatan_batal, '') as catatan_batal").
+			Joins("LEFT JOIN v_fakultas_unit afu ON a.id_fakultas_unit = afu.id").
+			Where("a.id_matrik_proker IN (?)", prokerIDs).
+			Order("a.id ASC").
 			Scan(&rawAktivitas).Error
 
 		for _, a := range rawAktivitas {
@@ -3766,9 +3788,17 @@ func (r *ProkerV3Repository) GetSankeyData(ctx context.Context, tahun string) (*
 				totRab += t
 			}
 		}
+		aktUnitLabel := strings.TrimSpace(a.NamaFakultasUnit)
+		if a.TypeFakultasUnit == "prodi" && a.JenjangFakultasUnit != "" && !strings.Contains(strings.ToUpper(aktUnitLabel), "("+strings.ToUpper(a.JenjangFakultasUnit)+")") {
+			aktUnitLabel = fmt.Sprintf("%s (%s)", aktUnitLabel, strings.ToUpper(a.JenjangFakultasUnit))
+		}
 		aktMap[a.IdMatrikProker] = append(aktMap[a.IdMatrikProker], map[string]interface{}{
 			"id":                      a.ID,
 			"uuid":                    a.UUID,
+			"id_fakultas_unit":        a.IdFakultasUnit,
+			"uuid_fakultas_unit":      a.UuidFakultasUnit,
+			"nama_fakultas_unit":      aktUnitLabel,
+			"type_fakultas_unit":      a.TypeFakultasUnit,
 			"aktivitas":               a.Aktivitas,
 			"pic":                     a.PIC,
 			"realisasi":               a.Realisasi,

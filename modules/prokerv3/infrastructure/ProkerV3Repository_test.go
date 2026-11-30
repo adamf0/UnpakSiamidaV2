@@ -295,3 +295,59 @@ func TestProkerV3Repository_GetDashboardProkerMonitoring_RealIkuAndUnitMetadata(
 		t.Fatalf("expected ILMU KOMPUTER total anggaran 610645000, got %.0f", ilkomAnggaran)
 	}
 }
+
+func TestProkerV3Repository_GetDashboardProkerMonitoring_AktivitasFakultasUnit(t *testing.T) {
+	dsn := os.Getenv("TEST_MYSQL_DSN")
+	if dsn == "" {
+		dsn = "root:@tcp(127.0.0.1:3307)/unpak_sijamu_server2?charset=utf8mb4&parseTime=true&loc=Local"
+	}
+	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Skipf("skipping mysql repository test: %v", err)
+	}
+
+	repo := NewProkerV3Repository(db)
+	ctx := context.Background()
+
+	res, err := repo.GetDashboardProkerMonitoring(ctx, domain.DashboardMonitoringFilter{
+		Level: "admin",
+		Tahun: "2027",
+	})
+	if err != nil {
+		t.Fatalf("GetDashboardProkerMonitoring failed: %v", err)
+	}
+
+	checked := 0
+	for _, p := range res.Data {
+		for _, a := range p.Aktivitas {
+			if a.IdFakultasUnit == nil || *a.IdFakultasUnit == 0 {
+				t.Fatalf("expected aktivitas id=%d to have IdFakultasUnit", a.ID)
+			}
+			if a.NamaFakultasUnit == "" {
+				t.Fatalf("expected aktivitas id=%d to have NamaFakultasUnit", a.ID)
+			}
+			checked++
+		}
+	}
+	if checked == 0 {
+		t.Fatalf("expected at least 1 aktivitas in 2027 monitoring data")
+	}
+
+	sankeyRes, err := repo.GetSankeyData(ctx, "2027")
+	if err != nil {
+		t.Fatalf("GetSankeyData failed: %v", err)
+	}
+	sankeyChecked := 0
+	for _, p := range sankeyRes.Monitoring {
+		acts, _ := p["aktivitas"].([]map[string]interface{})
+		for _, a := range acts {
+			if nama, _ := a["nama_fakultas_unit"].(string); nama == "" {
+				t.Fatalf("expected sankey aktivitas id=%v to have nama_fakultas_unit", a["id"])
+			}
+			sankeyChecked++
+		}
+	}
+	if sankeyChecked == 0 {
+		t.Fatalf("expected at least 1 aktivitas in 2027 sankey data")
+	}
+}

@@ -41,6 +41,10 @@ type DashboardMonitoringTimelineItem struct {
 type DashboardMonitoringAktivitas struct {
 	ID                    uint                              `json:"id"`
 	UUID                  string                            `json:"uuid"`
+	IdFakultasUnit        *uint64                           `json:"id_fakultas_unit"`
+	UuidFakultasUnit      string                            `json:"uuid_fakultas_unit"`
+	NamaFakultasUnit      string                            `json:"nama_fakultas_unit"`
+	TypeFakultasUnit      string                            `json:"type_fakultas_unit"`
 	Aktivitas             string                            `json:"aktivitas"`
 	PIC                   string                            `json:"pic"`
 	Capaian               string                            `json:"capaian"`
