@@ -1406,6 +1406,47 @@ func (r *AktivitasV2Repository) UpdateStatus(ctx context.Context, req domain.Upd
 	}, nil
 }
 
+func (r *AktivitasV2Repository) UpdateCatatanEvaluator(ctx context.Context, uid uuid.UUID, catatan string) (*domain.UpdateStatusResult, error) {
+	trimmed := strings.TrimSpace(catatan)
+	if trimmed == "" {
+		return nil, commondomain.FailureError("AktivitasV2.EmptyNote", "Catatan penolakan wajib diisi")
+	}
+
+	var act domain.AktivitasV2
+	if err := r.db.WithContext(ctx).Where("uuid = ?", uid).First(&act).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, &domain.AktivitasNotFoundError
+		}
+		return nil, err
+	}
+
+	curEval := strings.ToLower(strings.TrimSpace(act.StatusEvaluator))
+	curVerif := strings.ToLower(strings.TrimSpace(act.StatusVerifikator))
+	isRejected := curEval == "ditolak" || curEval == "revisi" || curVerif == "ditolak" || curVerif == "revisi"
+	if !isRejected {
+		return nil, commondomain.FailureError(
+			"AktivitasV2.NotRejected",
+			"Catatan penolakan hanya dapat diubah pada aktivitas yang ditolak oleh Evaluator",
+		)
+	}
+
+	// Hanya perbarui catatan tanpa mengubah status aktivitas maupun status program kerja
+	if err := r.db.WithContext(ctx).Model(&act).Updates(map[string]interface{}{
+		"catatan_evaluator":   trimmed,
+		"catatan_verifikator": trimmed,
+		"updated_at":          time.Now(),
+	}).Error; err != nil {
+		return nil, err
+	}
+
+	return &domain.UpdateStatusResult{
+		Message:          "Catatan penolakan berhasil diperbarui",
+		Status:           act.StatusEvaluator,
+		CatatanPenolakan: trimmed,
+		UUID:             uid,
+	}, nil
+}
+
 func (r *AktivitasV2Repository) GetTimelineByUuid(ctx context.Context, uid uuid.UUID) (*domain.ProkerTimelineV3, error) {
 	var tl domain.ProkerTimelineV3
 	if err := r.db.WithContext(ctx).Where("uuid = ?", uid).First(&tl).Error; err != nil {

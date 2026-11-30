@@ -20,6 +20,7 @@ type IAktivitasV2Repository interface {
 
 	// Status
 	UpdateStatus(ctx context.Context, req UpdateStatusRequest) (*UpdateStatusResult, error)
+	UpdateCatatanEvaluator(ctx context.Context, uid uuid.UUID, catatan string) (*UpdateStatusResult, error)
 
 	// Timeline
 	GetTimelineByUuid(ctx context.Context, uid uuid.UUID) (*ProkerTimelineV3, error)
