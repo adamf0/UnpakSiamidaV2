@@ -66,9 +66,15 @@ type DashboardMonitoringProker struct {
 	ID                     uint                           `json:"id"`
 	UUID                   string                         `json:"uuid"`
 	IdFakultasUnit         *int                           `json:"id_fakultas_unit"`
+	UuidFakultasUnit       string                         `json:"uuid_fakultas_unit"`
+	KodeFakultas           string                         `json:"kode_fakultas"`
+	ParentFakultas         string                         `json:"fakultas"`
 	NamaFakultasUnit       string                         `json:"nama_fakultas_unit"`
 	TypeFakultasUnit       string                         `json:"type_fakultas_unit"`
 	Jenjang                string                         `json:"jenjang"`
+	IdIndikator            *int                           `json:"id_indikator"`
+	StandarNama            string                         `json:"standar_nama"`
+	IkuIds                 []uint64                       `json:"iku_ids"`
 	NamaProgram            string                         `json:"nama_program"`
 	Tahun                  string                         `json:"tahun"`
 	IndikatorKinerja       string                         `json:"indikator_kinerja"`

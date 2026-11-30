@@ -243,3 +243,55 @@ func TestProkerV3Repository_GetUnitPaguSummary_StrictByIdFakultasUnit(t *testing
 		}
 	}
 }
+
+func TestProkerV3Repository_GetDashboardProkerMonitoring_RealIkuAndUnitMetadata(t *testing.T) {
+	dsn := os.Getenv("TEST_MYSQL_DSN")
+	if dsn == "" {
+		dsn = "root:@tcp(127.0.0.1:3307)/unpak_sijamu_server2?charset=utf8mb4&parseTime=true&loc=Local"
+	}
+	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Skipf("skipping mysql repository test: %v", err)
+	}
+
+	repo := NewProkerV3Repository(db)
+	ctx := context.Background()
+
+	res, err := repo.GetDashboardProkerMonitoring(ctx, domain.DashboardMonitoringFilter{
+		Level: "admin",
+		Tahun: "2027",
+	})
+	if err != nil {
+		t.Fatalf("GetDashboardProkerMonitoring failed: %v", err)
+	}
+	if len(res.Data) == 0 {
+		t.Fatalf("expected non-empty monitoring data for 2027")
+	}
+
+	var iriCount int64
+	_ = db.Table("indikator_renstra_iku").Count(&iriCount).Error
+
+	foundIlkom := false
+	var ilkomAnggaran float64
+	for _, p := range res.Data {
+		if p.IdIndikator == nil || *p.IdIndikator == 0 {
+			t.Fatalf("expected IdIndikator populated on proker id=%d", p.ID)
+		}
+		if iriCount == 0 && len(p.IkuIds) != 0 {
+			t.Fatalf("expected empty IkuIds when indikator_renstra_iku is empty, got %v on proker id=%d", p.IkuIds, p.ID)
+		}
+		if p.IdFakultasUnit != nil && *p.IdFakultasUnit == 25 {
+			foundIlkom = true
+			ilkomAnggaran += p.TotalAnggaran
+			if p.TypeFakultasUnit != "prodi" || p.KodeFakultas != "06" {
+				t.Fatalf("expected ILMU KOMPUTER (25) to have type=prodi kode_fakultas=06, got type=%s kode=%s", p.TypeFakultasUnit, p.KodeFakultas)
+			}
+		}
+	}
+	if !foundIlkom {
+		t.Fatalf("expected ILMU KOMPUTER (id_fakultas_unit=25) in 2027 monitoring data")
+	}
+	if ilkomAnggaran != 610645000 {
+		t.Fatalf("expected ILMU KOMPUTER total anggaran 610645000, got %.0f", ilkomAnggaran)
+	}
+}
