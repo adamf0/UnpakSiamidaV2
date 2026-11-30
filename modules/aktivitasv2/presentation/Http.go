@@ -796,6 +796,49 @@ func UpdateAktivitasStatusHandler(c *fiber.Ctx) error {
 	return c.JSON(res)
 }
 
+// PUT/PATCH /proker_v3/aktivitas/:aktivitas_uuid/catatan_evaluator
+func UpdateCatatanEvaluatorHandler(c *fiber.Ctx) error {
+	rawUuid := c.Params("aktivitas_uuid")
+	if rawUuid == "" {
+		rawUuid = c.Params("uuid")
+	}
+	parsedUuid, err := uuid.Parse(strings.TrimSpace(rawUuid))
+	if err != nil {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Invalid aktivitas UUID"})
+	}
+
+	level, _ := commonpresentation.GetUserInfo(c)
+	level = strings.ToLower(strings.TrimSpace(level))
+	if level != "evaluator" && !strings.Contains(level, "evaluator") && level != "admin" {
+		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{
+			"code":  "FORBIDDEN",
+			"error": "Hanya Evaluator yang dapat mengubah catatan penolakan",
+		})
+	}
+
+	catatan := strings.TrimSpace(c.FormValue("catatan_penolakan"))
+	if catatan == "" {
+		catatan = strings.TrimSpace(c.FormValue("catatan_evaluator"))
+	}
+	if catatan == "" {
+		catatan = strings.TrimSpace(c.FormValue("catatan"))
+	}
+	if catatan == "" {
+		return c.Status(fiber.StatusBadRequest).JSON(fiber.Map{"error": "Catatan penolakan wajib diisi"})
+	}
+
+	if repoAktivitas == nil {
+		return c.Status(fiber.StatusInternalServerError).JSON(fiber.Map{"error": "Repository not initialized"})
+	}
+
+	res, err := repoAktivitas.UpdateCatatanEvaluator(c.Context(), parsedUuid, catatan)
+	if err != nil {
+		return commoninfra.HandleError(c, err)
+	}
+
+	return c.JSON(res)
+}
+
 // UpdateBatalAktivitasHandler
 func UpdateBatalAktivitasHandler(c *fiber.Ctx) error {
 	rawActUuid := c.Params("aktivitas_uuid")
@@ -1180,6 +1223,8 @@ func ModuleAktivitasV2(app *fiber.App, dbs ...*gorm.DB) {
 	app.Delete("/proker_v3/aktivitas/:aktivitas_uuid", commonpresentation.JWTMiddleware(), commonpresentation.RBACMiddleware(roles, whoamiURL), DeleteAktivitasHandler)
 
 	app.Put("/proker_v3/aktivitas/:aktivitas_uuid/status", commonpresentation.JWTMiddleware(), commonpresentation.RBACMiddleware(roles, whoamiURL), UpdateAktivitasStatusHandler)
+	app.Put("/proker_v3/aktivitas/:aktivitas_uuid/catatan_evaluator", commonpresentation.JWTMiddleware(), commonpresentation.RBACMiddleware(roles, whoamiURL), UpdateCatatanEvaluatorHandler)
+	app.Patch("/proker_v3/aktivitas/:aktivitas_uuid/catatan_evaluator", commonpresentation.JWTMiddleware(), commonpresentation.RBACMiddleware(roles, whoamiURL), UpdateCatatanEvaluatorHandler)
 	app.Put("/proker_v3/aktivitas/:aktivitas_uuid/batal", commonpresentation.JWTMiddleware(), commonpresentation.RBACMiddleware(roles, whoamiURL), UpdateBatalAktivitasHandler)
 	app.Patch("/proker_v3/aktivitas/:aktivitas_uuid/batal", commonpresentation.JWTMiddleware(), commonpresentation.RBACMiddleware(roles, whoamiURL), UpdateBatalAktivitasHandler)
 	app.Put("/proker_v3/:uuid/aktivitas/:aktivitas_uuid/batal", commonpresentation.JWTMiddleware(), commonpresentation.RBACMiddleware(roles, whoamiURL), UpdateBatalAktivitasHandler)
