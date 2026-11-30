@@ -610,14 +610,6 @@ func (r *ProkerV3Repository) GetAll(
 	var total int64
 	isBuangTab := false
 
-	// Pastikan tahun 2027 ada di master_tahun dan sinkronkan mata_program yang terkait 2027 (seperti id 15048)
-	var count2027 int64
-	_ = r.db.WithContext(ctx).Table("master_tahun").Where("tahun = ?", "2027").Count(&count2027).Error
-	if count2027 == 0 {
-		_ = r.db.WithContext(ctx).Exec("INSERT INTO master_tahun (uuid, tahun, status) VALUES (?, '2027', 'aktif')", uuid.New().String()).Error
-	}
-	_ = r.db.WithContext(ctx).Exec("UPDATE mata_program SET id_master_tahun = (SELECT id FROM master_tahun WHERE tahun = '2027' LIMIT 1) WHERE id = 15048").Error
-
 	const prokerBaseTable = `(
 		SELECT 
 			mp.id,
@@ -742,7 +734,8 @@ func (r *ProkerV3Repository) GetAll(
 		Joins("LEFT JOIN master_tahun mt ON prog.id_master_tahun = mt.id").
 		Joins("LEFT JOIN master_indikator_renstra mir ON mp_t.id_indikator = mir.id").
 		Joins("LEFT JOIN master_standar_renstra msr ON mir.id_master_standar = msr.id").
-		Joins("LEFT JOIN v_fakultas_unit fu ON mp_t.id_fakultas_unit = fu.id")
+		Joins("LEFT JOIN v_fakultas_unit fu ON mp_t.id_fakultas_unit = fu.id").
+		Where("fu.is_active = 1")
 
 	// Apply Search Filters
 	var activeRole string
@@ -3257,14 +3250,9 @@ func (r *ProkerV3Repository) GetDashboardProkerMonitoring(ctx context.Context, f
 			mp.id as id,
 			mp.uuid as uuid,
 			mp.id_fakultas_unit as id_fakultas_unit,
-			COALESCE(fu.uuid, '') as uuid_fakultas_unit,
-			COALESCE(fu.kode_fakultas, '') as kode_fakultas,
-			COALESCE(fu.fakultas, '') as parent_fakultas,
 			COALESCE(fu.nama_fak_prod_unit, '') as nama_fakultas_unit,
 			COALESCE(fu.type, '') as type_fakultas_unit,
 			COALESCE(fu.jenjang, '') as jenjang,
-			mp.id_indikator as id_indikator,
-			COALESCE(msr.nama, '') as standar_nama,
 			COALESCE(prog.mata_program, '') as nama_program,
 			COALESCE(mt.tahun, '') as tahun,
 			COALESCE(mir.indikator, '') as indikator_kinerja,
@@ -3291,7 +3279,6 @@ func (r *ProkerV3Repository) GetDashboardProkerMonitoring(ctx context.Context, f
 		Joins("LEFT JOIN mata_programv2 prog ON mp.id_mata_program = prog.id").
 		Joins("LEFT JOIN master_tahun mt ON prog.id_master_tahun = mt.id").
 		Joins("LEFT JOIN master_indikator_renstra mir ON mp.id_indikator = mir.id").
-		Joins("LEFT JOIN master_standar_renstra msr ON mir.id_master_standar = msr.id").
 		Joins("LEFT JOIN v_fakultas_unit fu ON mp.id_fakultas_unit = fu.id").
 		Where("mp.deleted_at IS NULL AND COALESCE(mt.tahun, '') = ?", tahun)
 
@@ -3310,14 +3297,9 @@ func (r *ProkerV3Repository) GetDashboardProkerMonitoring(ctx context.Context, f
 		Id                uint   `gorm:"column:id"`
 		UUID              string `gorm:"column:uuid"`
 		IdFakultasUnit    *int   `gorm:"column:id_fakultas_unit"`
-		UuidFakultasUnit  string `gorm:"column:uuid_fakultas_unit"`
-		KodeFakultas      string `gorm:"column:kode_fakultas"`
-		ParentFakultas    string `gorm:"column:parent_fakultas"`
 		NamaFakultasUnit  string `gorm:"column:nama_fakultas_unit"`
 		TypeFakultasUnit  string `gorm:"column:type_fakultas_unit"`
 		Jenjang           string `gorm:"column:jenjang"`
-		IdIndikator       *int   `gorm:"column:id_indikator"`
-		StandarNama       string `gorm:"column:standar_nama"`
 		NamaProgram       string `gorm:"column:nama_program"`
 		Tahun             string `gorm:"column:tahun"`
 		IndikatorKinerja  string `gorm:"column:indikator_kinerja"`
@@ -3339,33 +3321,8 @@ func (r *ProkerV3Repository) GetDashboardProkerMonitoring(ctx context.Context, f
 	}
 
 	var prokerIDs []uint
-	indikatorIDSet := make(map[int]struct{})
-	var indikatorIDs []int
 	for _, p := range prokerRows {
 		prokerIDs = append(prokerIDs, p.Id)
-		if p.IdIndikator != nil && *p.IdIndikator > 0 {
-			if _, ok := indikatorIDSet[*p.IdIndikator]; !ok {
-				indikatorIDSet[*p.IdIndikator] = struct{}{}
-				indikatorIDs = append(indikatorIDs, *p.IdIndikator)
-			}
-		}
-	}
-
-	// Ambil pemetaan riil indikator_renstra_iku (tanpa fallback palsu)
-	indikatorIkuMap := make(map[int][]uint64)
-	if len(indikatorIDs) > 0 {
-		var iriRows []struct {
-			IdIndikatorRenstra int    `gorm:"column:id_indikator_renstra"`
-			IdIku              uint64 `gorm:"column:id_iku"`
-		}
-		_ = r.db.WithContext(ctx).Table("indikator_renstra_iku").
-			Select("id_indikator_renstra, id_iku").
-			Where("id_indikator_renstra IN (?)", indikatorIDs).
-			Order("id_iku ASC").
-			Scan(&iriRows).Error
-		for _, row := range iriRows {
-			indikatorIkuMap[row.IdIndikatorRenstra] = append(indikatorIkuMap[row.IdIndikatorRenstra], row.IdIku)
-		}
 	}
 
 	var rawAktivitas []struct {
@@ -3606,27 +3563,13 @@ func (r *ProkerV3Repository) GetDashboardProkerMonitoring(ctx context.Context, f
 			unitLabel = fmt.Sprintf("%s (%s)", p.NamaFakultasUnit, strings.ToUpper(p.Jenjang))
 		}
 
-		var ikuIDs []uint64
-		if p.IdIndikator != nil && *p.IdIndikator > 0 {
-			ikuIDs = indikatorIkuMap[*p.IdIndikator]
-		}
-		if ikuIDs == nil {
-			ikuIDs = []uint64{}
-		}
-
 		prokerItem := domain.DashboardMonitoringProker{
 			ID:                     p.Id,
 			UUID:                   p.UUID,
 			IdFakultasUnit:         p.IdFakultasUnit,
-			UuidFakultasUnit:       p.UuidFakultasUnit,
-			KodeFakultas:           p.KodeFakultas,
-			ParentFakultas:         p.ParentFakultas,
 			NamaFakultasUnit:       unitLabel,
 			TypeFakultasUnit:       p.TypeFakultasUnit,
 			Jenjang:                p.Jenjang,
-			IdIndikator:            p.IdIndikator,
-			StandarNama:            p.StandarNama,
-			IkuIds:                 ikuIDs,
 			NamaProgram:            p.NamaProgram,
 			Tahun:                  p.Tahun,
 			IndikatorKinerja:       p.IndikatorKinerja,
@@ -3709,11 +3652,7 @@ func (r *ProkerV3Repository) GetSankeyData(ctx context.Context, tahun string) (*
 		ID               uint   `gorm:"column:id"`
 		UUID             string `gorm:"column:uuid"`
 		IdFakultasUnit   *int   `gorm:"column:id_fakultas_unit"`
-		UuidFakultasUnit string `gorm:"column:uuid_fakultas_unit"`
-		KodeFakultas     string `gorm:"column:kode_fakultas"`
-		ParentFakultas   string `gorm:"column:parent_fakultas"`
 		IdIndikator      *int   `gorm:"column:id_indikator"`
-		StandarNama      string `gorm:"column:standar_nama"`
 		NamaFakultasUnit string `gorm:"column:nama_fakultas_unit"`
 		TypeFakultasUnit string `gorm:"column:type_fakultas_unit"`
 		Jenjang          string `gorm:"column:jenjang"`
@@ -3728,13 +3667,9 @@ func (r *ProkerV3Repository) GetSankeyData(ctx context.Context, tahun string) (*
 	_ = r.db.WithContext(ctx).Table("matrix_proker mp").
 		Select(`
 			mp.id, mp.uuid, mp.id_fakultas_unit, mp.id_indikator,
-			COALESCE(fu.uuid, '') as uuid_fakultas_unit,
-			COALESCE(fu.kode_fakultas, '') as kode_fakultas,
-			COALESCE(fu.fakultas, '') as parent_fakultas,
 			COALESCE(fu.nama_fak_prod_unit, '') as nama_fakultas_unit,
 			COALESCE(fu.type, '') as type_fakultas_unit,
 			COALESCE(fu.jenjang, '') as jenjang,
-			COALESCE(msr.nama, '') as standar_nama,
 			COALESCE(prog.mata_program, '') as nama_program,
 			COALESCE(mt.tahun, '') as tahun,
 			COALESCE(mir.indikator, '') as indikator_kinerja,
@@ -3745,39 +3680,14 @@ func (r *ProkerV3Repository) GetSankeyData(ctx context.Context, tahun string) (*
 		Joins("LEFT JOIN mata_programv2 prog ON mp.id_mata_program = prog.id").
 		Joins("LEFT JOIN master_tahun mt ON prog.id_master_tahun = mt.id").
 		Joins("LEFT JOIN master_indikator_renstra mir ON mp.id_indikator = mir.id").
-		Joins("LEFT JOIN master_standar_renstra msr ON mir.id_master_standar = msr.id").
 		Joins("LEFT JOIN v_fakultas_unit fu ON mp.id_fakultas_unit = fu.id").
 		Where("mp.deleted_at IS NULL AND COALESCE(mt.tahun, '') = ?", tahun).
 		Order("mp.id DESC").
 		Scan(&prokerRows).Error
 
 	var prokerIDs []uint
-	sankeyIndSet := make(map[int]struct{})
-	var sankeyIndIDs []int
 	for _, p := range prokerRows {
 		prokerIDs = append(prokerIDs, p.ID)
-		if p.IdIndikator != nil && *p.IdIndikator > 0 {
-			if _, ok := sankeyIndSet[*p.IdIndikator]; !ok {
-				sankeyIndSet[*p.IdIndikator] = struct{}{}
-				sankeyIndIDs = append(sankeyIndIDs, *p.IdIndikator)
-			}
-		}
-	}
-
-	sankeyIkuMap := make(map[int][]uint64)
-	if len(sankeyIndIDs) > 0 {
-		var iriRows []struct {
-			IdIndikatorRenstra int    `gorm:"column:id_indikator_renstra"`
-			IdIku              uint64 `gorm:"column:id_iku"`
-		}
-		_ = r.db.WithContext(ctx).Table("indikator_renstra_iku").
-			Select("id_indikator_renstra, id_iku").
-			Where("id_indikator_renstra IN (?)", sankeyIndIDs).
-			Order("id_iku ASC").
-			Scan(&iriRows).Error
-		for _, row := range iriRows {
-			sankeyIkuMap[row.IdIndikatorRenstra] = append(sankeyIkuMap[row.IdIndikatorRenstra], row.IdIku)
-		}
 	}
 
 	var rawAktivitas []struct {
@@ -3892,24 +3802,11 @@ func (r *ProkerV3Repository) GetSankeyData(ctx context.Context, tahun string) (*
 			}
 		}
 
-		var pIkuIDs []uint64
-		if p.IdIndikator != nil && *p.IdIndikator > 0 {
-			pIkuIDs = sankeyIkuMap[*p.IdIndikator]
-		}
-		if pIkuIDs == nil {
-			pIkuIDs = []uint64{}
-		}
-
 		monitoringList = append(monitoringList, map[string]interface{}{
 			"id":                 p.ID,
 			"uuid":               p.UUID,
 			"id_fakultas_unit":   p.IdFakultasUnit,
-			"uuid_fakultas_unit": p.UuidFakultasUnit,
-			"kode_fakultas":      p.KodeFakultas,
-			"fakultas":           p.ParentFakultas,
 			"id_indikator":       p.IdIndikator,
-			"standar_nama":       p.StandarNama,
-			"iku_ids":            pIkuIDs,
 			"nama_fakultas_unit": p.NamaFakultasUnit,
 			"type_fakultas_unit": p.TypeFakultasUnit,
 			"jenjang":            p.Jenjang,
