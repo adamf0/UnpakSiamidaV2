@@ -2623,17 +2623,16 @@ func (r *ProkerV3Repository) GetCoa(ctx context.Context, search string) ([]domai
 		return nil, errors.New("Database not initialized")
 	}
 
-	combinedNoAkun := "CONCAT(TRIM(no_akun), IF(kode_unit IS NOT NULL AND kode_unit > 0, kode_unit, ''))"
-
 	query := targetDB.WithContext(ctx).Table(tableName).
-		Select("DISTINCT " + combinedNoAkun + " as no_akun, TRIM(nama_akun_id) as nama_akun").
+		Select("DISTINCT TRIM(no_akun) as no_akun, TRIM(nama_akun_id) as nama_akun").
 		Where("LENGTH(TRIM(no_akun)) >= 6").
-		Where("TRIM(no_akun) LIKE '5___%' AND kode_unit = 0").
+		Where("TRIM(no_akun) LIKE '5%'").
+		Where("kode_unit = 0").
 		Where("nama_akun_id IS NOT NULL AND TRIM(nama_akun_id) != ''")
 
 	if search != "" {
 		s := "%" + strings.ToLower(search) + "%"
-		query = query.Where("("+combinedNoAkun+" LIKE ? OR LOWER(nama_akun_id) LIKE ?)", s, s)
+		query = query.Where("(LOWER(TRIM(no_akun)) LIKE ? OR LOWER(nama_akun_id) LIKE ?)", s, s)
 	}
 
 	var items []domain.CoaItem

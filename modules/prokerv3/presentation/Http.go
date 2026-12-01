@@ -1006,6 +1006,7 @@ func GetCoaHandler(c *fiber.Ctx) error {
 		return commoninfra.HandleError(c, err)
 	}
 
+	c.Set("Cache-Control", "no-store")
 	return c.JSON(fiber.Map{
 		"status": "success",
 		"data":   items,

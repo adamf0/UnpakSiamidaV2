@@ -3,6 +3,7 @@ package infrastructure
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 
 	commonDomain "UnpakSiamida/common/domain"
@@ -349,5 +350,49 @@ func TestProkerV3Repository_GetDashboardProkerMonitoring_AktivitasFakultasUnit(t
 	}
 	if sankeyChecked == 0 {
 		t.Fatalf("expected at least 1 aktivitas in 2027 sankey data")
+	}
+}
+
+func TestProkerV3Repository_GetCoa_OnlyPrefix5KodeUnit0(t *testing.T) {
+	dsn := os.Getenv("TEST_SIAKUN_DSN")
+	if dsn == "" {
+		dsn = "root:@tcp(127.0.0.1:3307)/yps_siakun?charset=utf8mb4&parseTime=true&loc=Local"
+	}
+	dbSiakun, err := gorm.Open(mysql.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Skipf("skipping mysql siakun test: %v", err)
+	}
+
+	repo := NewProkerV3Repository(dbSiakun, nil, dbSiakun)
+	ctx := context.Background()
+
+	items, err := repo.GetCoa(ctx, "")
+	if err != nil {
+		t.Fatalf("GetCoa failed: %v", err)
+	}
+	if len(items) == 0 {
+		t.Fatalf("expected non-empty COA items with prefix 5 and kode_unit=0")
+	}
+	for _, it := range items {
+		no := strings.TrimSpace(it.NoAkun)
+		if len(no) < 6 || !strings.HasPrefix(no, "5") {
+			t.Fatalf("unexpected COA no_akun=%q (%s): must be >=6 chars and start with 5", it.NoAkun, it.NamaAkun)
+		}
+	}
+
+	kasItems, err := repo.GetCoa(ctx, "kas kecil")
+	if err != nil {
+		t.Fatalf("GetCoa search kas kecil failed: %v", err)
+	}
+	if len(kasItems) != 0 {
+		t.Fatalf("expected 0 results for 'kas kecil' (110101), got %d: %+v", len(kasItems), kasItems[:1])
+	}
+
+	honorItems, err := repo.GetCoa(ctx, "honor")
+	if err != nil {
+		t.Fatalf("GetCoa search honor failed: %v", err)
+	}
+	if len(honorItems) == 0 {
+		t.Fatalf("expected matching 5xxx honorarium COA items")
 	}
 }
