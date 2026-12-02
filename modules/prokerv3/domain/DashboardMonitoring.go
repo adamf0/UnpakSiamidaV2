@@ -87,6 +87,7 @@ type DashboardMonitoringProker struct {
 	Output                 string                         `json:"output"`
 	Outcome                string                         `json:"outcome"`
 	PIC                    string                         `json:"pic"`
+	PICList                []string                       `json:"pic_list"`
 	Status                 string                         `json:"status"`
 	StatusVerifikator      string                         `json:"status_verifikator"`
 	StatusAnggaran         string                         `json:"status_anggaran"`

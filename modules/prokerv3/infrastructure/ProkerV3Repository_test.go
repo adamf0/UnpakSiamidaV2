@@ -396,3 +396,61 @@ func TestProkerV3Repository_GetCoa_OnlyPrefix5KodeUnit0(t *testing.T) {
 		t.Fatalf("expected matching 5xxx honorarium COA items")
 	}
 }
+
+func TestProkerV3Repository_PopulateAktivitasPICs_UniqueFromAktivitas(t *testing.T) {
+	dsn := os.Getenv("TEST_MYSQL_DSN")
+	if dsn == "" {
+		dsn = "root:@tcp(127.0.0.1:3307)/unpak_sijamu_server2?charset=utf8mb4&parseTime=true&loc=Local"
+	}
+	db, err := gorm.Open(mysql.Open(dsn), &gorm.Config{})
+	if err != nil {
+		t.Skipf("skipping mysql repository test: %v", err)
+	}
+
+	tx := db.Begin()
+	if tx.Error != nil {
+		t.Fatalf("begin tx failed: %v", tx.Error)
+	}
+	defer tx.Rollback()
+
+	var mp struct {
+		ID uint `gorm:"column:id"`
+	}
+	if err := tx.Table("matrix_proker").Select("id").Where("deleted_at IS NULL").Order("id ASC").First(&mp).Error; err != nil {
+		t.Skipf("no matrix_proker seed found: %v", err)
+	}
+
+	// Set legacy matrix_proker.pic to verify it is ignored
+	_ = tx.Exec("UPDATE matrix_proker SET pic = 'LEGACY_PROKER_PIC' WHERE id = ?", mp.ID).Error
+	_ = tx.Exec("DELETE FROM aktivitasv2 WHERE id_matrik_proker = ?", mp.ID).Error
+
+	// Insert duplicate PICs (different casing/whitespace) + 1 cancelled aktivitas
+	for _, row := range []struct {
+		pic     string
+		isBatal int
+	}{
+		{"Dr. Budi Santoso", 0},
+		{"  dr. budi santoso  ", 0},
+		{"Prof. Siti Aminah", 0},
+		{"PIC Batal", 1},
+	} {
+		if err := tx.Exec(
+			"INSERT INTO aktivitasv2 (uuid, id_matrik_proker, aktivitas, pic, capaian, masalah, pemecahan_masalah, is_batal) VALUES (?, ?, 'Test Act', ?, '', '', '', ?)",
+			uuid.NewString(), mp.ID, row.pic, row.isBatal,
+		).Error; err != nil {
+			t.Fatalf("insert test aktivitasv2 failed: %v", err)
+		}
+	}
+
+	repo := NewProkerV3Repository(tx).(*ProkerV3Repository)
+	list := []domain.ProkerV3Default{{ID: mp.ID, PIC: "LEGACY_PROKER_PIC"}}
+	repo.populateAktivitasPICs(context.Background(), list)
+
+	got := list[0].PICList
+	if len(got) != 2 || got[0] != "Dr. Budi Santoso" || got[1] != "Prof. Siti Aminah" {
+		t.Fatalf("expected unique PICList [Dr. Budi Santoso, Prof. Siti Aminah], got %+v", got)
+	}
+	if list[0].PIC != "Dr. Budi Santoso, Prof. Siti Aminah" {
+		t.Fatalf("unexpected joined PIC string: %q", list[0].PIC)
+	}
+}

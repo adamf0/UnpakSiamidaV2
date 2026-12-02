@@ -49,6 +49,7 @@ type ProkerV3Default struct {
 	JenjangFakultasUnit    string                   `json:"JenjangFakultasUnit"`
 	ParentFakultas         string                   `json:"ParentFakultas"`
 	PIC                    string                   `json:"PIC"`
+	PICList                []string                 `gorm:"-" json:"PICList"`
 	BebanYayasan           bool                     `json:"BebanYayasan"`
 	IsBatal                bool                     `json:"IsBatal"`
 	CatatanBatal           string                   `json:"CatatanBatal"`

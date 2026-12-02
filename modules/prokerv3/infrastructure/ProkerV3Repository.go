@@ -213,7 +213,7 @@ func (r *ProkerV3Repository) GetDefaultByUuid(ctx context.Context, uid uuid.UUID
 			'' as TargetUnit,
 			'' as Output,
 			'' as Outcome,
-			COALESCE(NULLIF(mp_t.pic, ''), (SELECT a.pic FROM aktivitasv2 a WHERE a.id_matrik_proker = mp_t.id ORDER BY a.id ASC LIMIT 1), '') as PIC,
+			'' as PIC,
 			COALESCE(NULLIF(mp_t.status, ''), 'draft') as Status,
 			COALESCE(mp_t.catatan_penolakan, '') as CatatanPenolakan,
 			'' as StatusVerifikator,
@@ -560,6 +560,10 @@ func (r *ProkerV3Repository) GetDefaultByUuid(ctx context.Context, uid uuid.UUID
 		row.Outcome = ""
 	}
 
+	tmpList := []domain.ProkerV3Default{row}
+	r.populateAktivitasPICs(ctx, tmpList)
+	row = tmpList[0]
+
 	return &row, nil
 }
 
@@ -696,7 +700,7 @@ func (r *ProkerV3Repository) GetAll(
 			'' as TargetUnit,
 			'' as Output,
 			'' as Outcome,
-			COALESCE(NULLIF(mp_t.pic, ''), (SELECT a.pic FROM aktivitasv2 a WHERE a.id_matrik_proker = mp_t.id ORDER BY a.id ASC LIMIT 1), '') as PIC,
+			'' as PIC,
 			COALESCE(NULLIF(mp_t.status, ''), 'draft') as Status,
 			COALESCE(mp_t.catatan_penolakan, '') as CatatanPenolakan,
 			'' as StatusVerifikator,
@@ -760,12 +764,12 @@ func (r *ProkerV3Repository) GetAll(
 			if col, ok := allowedSearchColumns[field]; ok {
 				if field == "nama_program" || field == "program_kerja" || field == "mataprogram" {
 					likeVal := "%" + strings.ToLower(val) + "%"
-					db = db.Where("(LOWER(prog.mata_program) LIKE ? OR LOWER(COALESCE(mp_t.pic, '')) LIKE ?)", likeVal, likeVal)
+					db = db.Where("(LOWER(prog.mata_program) LIKE ? OR EXISTS (SELECT 1 FROM aktivitasv2 a_pic WHERE a_pic.id_matrik_proker = mp_t.id AND COALESCE(a_pic.is_batal, 0) = 0 AND LOWER(COALESCE(a_pic.pic, '')) LIKE ?))", likeVal, likeVal)
 					continue
 				}
 
 				if field == "pic" {
-					db = db.Where("LOWER(COALESCE(mp_t.pic, '')) LIKE ?", "%"+strings.ToLower(val)+"%")
+					db = db.Where("EXISTS (SELECT 1 FROM aktivitasv2 a_pic WHERE a_pic.id_matrik_proker = mp_t.id AND COALESCE(a_pic.is_batal, 0) = 0 AND LOWER(COALESCE(a_pic.pic, '')) LIKE ?)", "%"+strings.ToLower(val)+"%")
 					continue
 				}
 
@@ -1142,12 +1146,69 @@ func (r *ProkerV3Repository) GetAll(
 			}
 			r.populatePaguInfo(ctx, &list[i])
 		}
+		r.populateAktivitasPICs(ctx, list)
 		if !isBuangTab {
 			r.populateDeletedSimilarity(ctx, list)
 		}
 	}
 
 	return list, total, nil
+}
+
+func (r *ProkerV3Repository) populateAktivitasPICs(ctx context.Context, list []domain.ProkerV3Default) {
+	if len(list) == 0 {
+		return
+	}
+
+	ids := make([]uint, 0, len(list))
+	for i := range list {
+		list[i].PICList = []string{}
+		list[i].PIC = ""
+		if list[i].ID > 0 {
+			ids = append(ids, list[i].ID)
+		}
+	}
+	if len(ids) == 0 {
+		return
+	}
+
+	type picRow struct {
+		IdMatrikProker uint   `gorm:"column:id_matrik_proker"`
+		PIC            string `gorm:"column:pic"`
+	}
+	var rows []picRow
+	if err := r.db.WithContext(ctx).Table("aktivitasv2").
+		Select("id_matrik_proker, TRIM(pic) as pic").
+		Where("id_matrik_proker IN ? AND COALESCE(is_batal, 0) = 0 AND pic IS NOT NULL AND TRIM(pic) != ''", ids).
+		Order("id ASC").
+		Find(&rows).Error; err != nil {
+		return
+	}
+
+	picsByProker := make(map[uint][]string, len(ids))
+	seenByProker := make(map[uint]map[string]struct{}, len(ids))
+	for _, row := range rows {
+		pic := strings.TrimSpace(row.PIC)
+		if pic == "" {
+			continue
+		}
+		key := strings.ToLower(pic)
+		if seenByProker[row.IdMatrikProker] == nil {
+			seenByProker[row.IdMatrikProker] = make(map[string]struct{})
+		}
+		if _, dup := seenByProker[row.IdMatrikProker][key]; dup {
+			continue
+		}
+		seenByProker[row.IdMatrikProker][key] = struct{}{}
+		picsByProker[row.IdMatrikProker] = append(picsByProker[row.IdMatrikProker], pic)
+	}
+
+	for i := range list {
+		if pics := picsByProker[list[i].ID]; len(pics) > 0 {
+			list[i].PICList = pics
+			list[i].PIC = strings.Join(pics, ", ")
+		}
+	}
 }
 
 func (r *ProkerV3Repository) populateDeletedSimilarity(ctx context.Context, list []domain.ProkerV3Default) {
@@ -3290,7 +3351,7 @@ func (r *ProkerV3Repository) GetDashboardProkerMonitoring(ctx context.Context, f
 
 	if search != "" {
 		searchPattern := "%" + search + "%"
-		query = query.Where("(prog.mata_program LIKE ? OR fu.nama_fak_prod_unit LIKE ? OR mir.indikator LIKE ? OR mp.pic LIKE ?)", searchPattern, searchPattern, searchPattern, searchPattern)
+		query = query.Where("(prog.mata_program LIKE ? OR fu.nama_fak_prod_unit LIKE ? OR mir.indikator LIKE ? OR EXISTS (SELECT 1 FROM aktivitasv2 a_pic WHERE a_pic.id_matrik_proker = mp.id AND COALESCE(a_pic.is_batal, 0) = 0 AND a_pic.pic LIKE ?))", searchPattern, searchPattern, searchPattern, searchPattern)
 	}
 
 	var prokerRows []struct {
@@ -3578,6 +3639,24 @@ func (r *ProkerV3Repository) GetDashboardProkerMonitoring(ctx context.Context, f
 			unitLabel = fmt.Sprintf("%s (%s)", p.NamaFakultasUnit, strings.ToUpper(p.Jenjang))
 		}
 
+		picList := make([]string, 0)
+		seenPic := make(map[string]struct{})
+		for _, act := range activities {
+			if act.IsBatal {
+				continue
+			}
+			picVal := strings.TrimSpace(act.PIC)
+			if picVal == "" {
+				continue
+			}
+			key := strings.ToLower(picVal)
+			if _, dup := seenPic[key]; dup {
+				continue
+			}
+			seenPic[key] = struct{}{}
+			picList = append(picList, picVal)
+		}
+
 		prokerItem := domain.DashboardMonitoringProker{
 			ID:                     p.Id,
 			UUID:                   p.UUID,
@@ -3592,7 +3671,8 @@ func (r *ProkerV3Repository) GetDashboardProkerMonitoring(ctx context.Context, f
 			TargetUnit:             p.TargetUnit,
 			Output:                 p.Output,
 			Outcome:                p.Outcome,
-			PIC:                    p.PIC,
+			PIC:                    strings.Join(picList, ", "),
+			PICList:                picList,
 			Status:                 p.Status,
 			StatusVerifikator:      p.StatusVerifikator,
 			StatusAnggaran:         p.StatusAnggaran,
@@ -3831,6 +3911,25 @@ func (r *ProkerV3Repository) GetSankeyData(ctx context.Context, tahun string) (*
 			}
 		}
 
+		picList := make([]string, 0)
+		seenPic := make(map[string]struct{})
+		for _, act := range acts {
+			if isBatal, _ := act["is_batal"].(bool); isBatal {
+				continue
+			}
+			picVal, _ := act["pic"].(string)
+			picVal = strings.TrimSpace(picVal)
+			if picVal == "" {
+				continue
+			}
+			key := strings.ToLower(picVal)
+			if _, dup := seenPic[key]; dup {
+				continue
+			}
+			seenPic[key] = struct{}{}
+			picList = append(picList, picVal)
+		}
+
 		monitoringList = append(monitoringList, map[string]interface{}{
 			"id":                 p.ID,
 			"uuid":               p.UUID,
@@ -3842,7 +3941,8 @@ func (r *ProkerV3Repository) GetSankeyData(ctx context.Context, tahun string) (*
 			"nama_program":       p.NamaProgram,
 			"tahun":              p.Tahun,
 			"indikator_kinerja":  p.IndikatorKinerja,
-			"pic":                p.PIC,
+			"pic":                strings.Join(picList, ", "),
+			"pic_list":           picList,
 			"status":             p.Status,
 			"is_batal":           p.IsBatal == 1,
 			"total_anggaran":     totAnggaran,
