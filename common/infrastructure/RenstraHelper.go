@@ -125,10 +125,8 @@ func ComputeProkerVerificationStatus(totalAct, terimaVerif, tolakVerif, diajukan
 		statusVerifikator = "diterima evaluator"
 	} else if terimaVerif > 0 {
 		statusVerifikator = fmt.Sprintf("diterima evaluator (parsial %d/%d)", terimaVerif, totalAct)
-	} else if tolakVerif == totalAct {
-		statusVerifikator = "ditolak evaluator"
 	} else if tolakVerif > 0 {
-		statusVerifikator = "revisi evaluator"
+		statusVerifikator = "ditolak evaluator"
 	} else if diajukanVerif > 0 {
 		statusVerifikator = "diajukan evaluator"
 	} else {

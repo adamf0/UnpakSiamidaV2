@@ -123,7 +123,11 @@ func (r *IndikatorRenstraRepository) GetDefaultByUuid(
 		return nil, err
 	}
 
-	ikuMap := commoninfra.GetMasterIkuMap(r.dbIku)
+	ikuDB := r.dbIku
+	if ikuDB == nil {
+		ikuDB = r.db
+	}
+	ikuMap := commoninfra.GetMasterIkuMap(ikuDB)
 	rowData.IkuList = commoninfra.FormatIkuListPtr(rowData.IkuList, ikuMap)
 
 	return &rowData, nil
@@ -397,7 +401,11 @@ func (r *IndikatorRenstraRepository) GetAll(
 		return nil, 0, err
 	}
 
-	ikuMap := commoninfra.GetMasterIkuMap(r.dbIku)
+	ikuDB := r.dbIku
+	if ikuDB == nil {
+		ikuDB = r.db
+	}
+	ikuMap := commoninfra.GetMasterIkuMap(ikuDB)
 	for idx := range result {
 		result[idx].IkuList = commoninfra.FormatIkuListPtr(result[idx].IkuList, ikuMap)
 	}
@@ -661,21 +669,35 @@ func (r *IndikatorRenstraRepository) GetAllMasterIku(ctx context.Context) ([]dom
 	return ikus, nil
 }
 
-func (r *IndikatorRenstraRepository) GetIndikatorRenstraIku(ctx context.Context, identifier string) (*domainindikatorrenstra.IndikatorRenstraIkuData, error) {
+func (r *IndikatorRenstraRepository) findIndikatorByIdentifier(ctx context.Context, identifier string) (uint64, string, error) {
+	identifier = strings.TrimSpace(identifier)
 	var indikatorRow struct {
 		ID   uint64 `gorm:"column:id"`
 		UUID string `gorm:"column:uuid"`
 	}
 
-	if err := r.db.WithContext(ctx).Table("master_indikator_renstra").
-		Select("id, uuid").
-		Where("uuid = ? OR id = ?", identifier, identifier).
-		First(&indikatorRow).Error; err != nil {
-		return nil, domainindikatorrenstra.NotFound(identifier)
+	query := r.db.WithContext(ctx).Table("master_indikator_renstra").Select("id, uuid")
+	if idVal, err := strconv.ParseUint(identifier, 10, 64); err == nil {
+		query = query.Where("id = ?", idVal)
+	} else {
+		// Query uuid strictly so MySQL never coerces a numeric-prefixed UUID (e.g. "586c4ba4-...") to id = 586
+		query = query.Where("uuid = ?", identifier)
+	}
+
+	if err := query.First(&indikatorRow).Error; err != nil {
+		return 0, "", domainindikatorrenstra.NotFound(identifier)
+	}
+	return indikatorRow.ID, indikatorRow.UUID, nil
+}
+
+func (r *IndikatorRenstraRepository) GetIndikatorRenstraIku(ctx context.Context, identifier string) (*domainindikatorrenstra.IndikatorRenstraIkuData, error) {
+	indikatorID, indikatorUUID, err := r.findIndikatorByIdentifier(ctx, identifier)
+	if err != nil {
+		return nil, err
 	}
 
 	var mappings []domainindikatorrenstra.IndikatorRenstraIku
-	if err := r.db.WithContext(ctx).Where("id_indikator_renstra = ?", indikatorRow.ID).Find(&mappings).Error; err != nil {
+	if err := r.db.WithContext(ctx).Where("id_indikator_renstra = ?", indikatorID).Find(&mappings).Error; err != nil {
 		return nil, err
 	}
 
@@ -685,29 +707,22 @@ func (r *IndikatorRenstraRepository) GetIndikatorRenstraIku(ctx context.Context,
 	}
 
 	return &domainindikatorrenstra.IndikatorRenstraIkuData{
-		IDIndikator: indikatorRow.ID,
-		UUID:        indikatorRow.UUID,
+		IDIndikator: indikatorID,
+		UUID:        indikatorUUID,
 		IkuIDs:      ikuIds,
 		Mappings:    mappings,
 	}, nil
 }
 
 func (r *IndikatorRenstraRepository) SaveIndikatorRenstraIku(ctx context.Context, identifier string, ikuIds []uint64) (*domainindikatorrenstra.IndikatorRenstraIkuData, error) {
-	var indikatorRow struct {
-		ID   uint64 `gorm:"column:id"`
-		UUID string `gorm:"column:uuid"`
+	indikatorID, indikatorUUID, err := r.findIndikatorByIdentifier(ctx, identifier)
+	if err != nil {
+		return nil, err
 	}
 
-	if err := r.db.WithContext(ctx).Table("master_indikator_renstra").
-		Select("id, uuid").
-		Where("uuid = ? OR id = ?", identifier, identifier).
-		First(&indikatorRow).Error; err != nil {
-		return nil, domainindikatorrenstra.NotFound(identifier)
-	}
-
-	err := r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err = r.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Delete existing mappings
-		if err := tx.Where("id_indikator_renstra = ?", indikatorRow.ID).
+		if err := tx.Where("id_indikator_renstra = ?", indikatorID).
 			Delete(&domainindikatorrenstra.IndikatorRenstraIku{}).Error; err != nil {
 			return err
 		}
@@ -718,7 +733,7 @@ func (r *IndikatorRenstraRepository) SaveIndikatorRenstraIku(ctx context.Context
 				continue
 			}
 			newRecord := domainindikatorrenstra.IndikatorRenstraIku{
-				IdIndikatorRenstra: indikatorRow.ID,
+				IdIndikatorRenstra: indikatorID,
 				IdIku:              ikuId,
 				CreatedAt:          now,
 				UpdatedAt:          now,
@@ -734,8 +749,8 @@ func (r *IndikatorRenstraRepository) SaveIndikatorRenstraIku(ctx context.Context
 	}
 
 	return &domainindikatorrenstra.IndikatorRenstraIkuData{
-		IDIndikator: indikatorRow.ID,
-		UUID:        indikatorRow.UUID,
+		IDIndikator: indikatorID,
+		UUID:        indikatorUUID,
 		IkuIDs:      ikuIds,
 	}, nil
 }
