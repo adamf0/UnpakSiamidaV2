@@ -11,4 +11,6 @@ type UpdateStatusV3Command struct {
 	UserFU           string `json:"user_fu" form:"user_fu"`
 	UserID           *int   `json:"user_id" form:"user_id"`
 	UserName         string `json:"user_name" form:"user_name"`
+	ActorUUID        string `json:"actor_uuid" form:"actor_uuid"`
+	ActorUsername    string `json:"actor_username" form:"actor_username"`
 }

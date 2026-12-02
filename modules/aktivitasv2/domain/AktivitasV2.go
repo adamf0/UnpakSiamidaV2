@@ -28,9 +28,7 @@ type AktivitasV2 struct {
 	TerimaAnggaranAt      *time.Time `gorm:"column:terima_anggaran_at" json:"TerimaAnggaranAt"`
 	Pencairan        *float64  `gorm:"column:pencairan" json:"Pencairan"`
 	Status           string    `gorm:"-" json:"Status"`
-	CatatanPenolakan string    `gorm:"column:catatan_penolakan;type:text" json:"CatatanPenolakan"`
 	StatusVerifikator string   `gorm:"column:status_verifikator;size:50;default:'draft'" json:"StatusVerifikator"`
-	CatatanVerifikator string  `gorm:"column:catatan_verifikator;type:text" json:"CatatanVerifikator"`
 	StatusEvaluator  string    `gorm:"column:status_evaluator;size:50;default:'menunggu'" json:"StatusEvaluator"`
 	CatatanEvaluator string    `gorm:"column:catatan_evaluator;type:text" json:"CatatanEvaluator"`
 	StatusUpml       string    `gorm:"column:status_upml;size:50;default:'menunggu'" json:"StatusUpml"`

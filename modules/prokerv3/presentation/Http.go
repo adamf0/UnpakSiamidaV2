@@ -931,9 +931,16 @@ func UpdateProkerStatusHandler(c *fiber.Ctx) error {
 	}
 
 	if u, ok := c.Locals("user").(*commonpresentation.Account); ok && u != nil {
-		cmd.UserName = u.Name
+		cmd.ActorUUID = strings.TrimSpace(u.UUID)
+		cmd.ActorUsername = strings.TrimSpace(u.NidnUsername)
+		cmd.UserName = strings.TrimSpace(u.Name)
 		if cmd.UserName == "" {
-			cmd.UserName = u.NidnUsername
+			cmd.UserName = cmd.ActorUsername
+		}
+	}
+	if cmd.ActorUUID == "" {
+		if sid, ok := c.Locals("sid").(string); ok {
+			cmd.ActorUUID = strings.TrimSpace(sid)
 		}
 	}
 	if uid, ok := c.Locals("user_id").(int); ok && uid > 0 {

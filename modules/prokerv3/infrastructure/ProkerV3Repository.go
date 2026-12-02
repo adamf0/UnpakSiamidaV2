@@ -234,7 +234,7 @@ func (r *ProkerV3Repository) GetDefaultByUuid(ctx context.Context, uid uuid.UUID
 			COALESCE((SELECT COUNT(*) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp_t.id AND COALESCE(a.is_batal, 0) = 0 AND a.status_verifikator IN ('diajukan', 'menunggu')), 0) as TotalAktivitasDiajukanVerifikator,
 			COALESCE((SELECT COUNT(*) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp_t.id AND COALESCE(a.is_batal, 0) = 0 AND a.terima_anggaran_at IS NOT NULL), 0) as TotalAktivitasTerimaAnggaran,
 			0 as TotalAktivitasTolakAnggaran,
-			COALESCE((SELECT GROUP_CONCAT(CONCAT(a.aktivitas, ': ', a.catatan_verifikator) SEPARATOR '\n---\n') FROM aktivitasv2 a WHERE a.id_matrik_proker = mp_t.id AND COALESCE(a.is_batal, 0) = 0 AND a.catatan_verifikator IS NOT NULL AND a.catatan_verifikator != ''), '') as CatatanVerifikator,
+			COALESCE((SELECT GROUP_CONCAT(CONCAT(a.aktivitas, ': ', a.catatan_evaluator) SEPARATOR '\n---\n') FROM aktivitasv2 a WHERE a.id_matrik_proker = mp_t.id AND COALESCE(a.is_batal, 0) = 0 AND a.catatan_evaluator IS NOT NULL AND a.catatan_evaluator != ''), '') as CatatanVerifikator,
 			COALESCE((SELECT SUM(COALESCE(r.total, r.qty_satuan * r.qty_paket * r.sbu, 0)) FROM aktivitasv2_rab r JOIN aktivitasv2 a ON a.id = r.id_aktivitasv2 WHERE a.id_matrik_proker = mp_t.id AND COALESCE(a.is_batal, 0) = 0), 0) as TotalAnggaran,
 			COALESCE((SELECT SUM(CASE WHEN a.realisasi IS NOT NULL THEN a.realisasi ELSE COALESCE((SELECT SUM(COALESCE(r2.total, r2.qty_satuan * r2.qty_paket * r2.sbu, 0)) FROM aktivitasv2_rab r2 WHERE r2.id_aktivitasv2 = a.id), 0) END) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp_t.id AND COALESCE(a.is_batal, 0) = 0), 0) as TotalRealisasi,
 			COALESCE((SELECT COUNT(*) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp_t.id AND a.realisasi IS NOT NULL AND COALESCE(a.is_batal, 0) = 0), 0) > 0 as HasRealisasi,
@@ -721,7 +721,7 @@ func (r *ProkerV3Repository) GetAll(
 			COALESCE((SELECT COUNT(*) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp_t.id AND COALESCE(a.is_batal, 0) = 0 AND a.status_verifikator IN ('diajukan', 'menunggu')), 0) as TotalAktivitasDiajukanVerifikator,
 			COALESCE((SELECT COUNT(*) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp_t.id AND COALESCE(a.is_batal, 0) = 0 AND a.terima_anggaran_at IS NOT NULL), 0) as TotalAktivitasTerimaAnggaran,
 			0 as TotalAktivitasTolakAnggaran,
-			COALESCE((SELECT GROUP_CONCAT(CONCAT(a.aktivitas, ': ', a.catatan_verifikator) SEPARATOR '\n---\n') FROM aktivitasv2 a WHERE a.id_matrik_proker = mp_t.id AND COALESCE(a.is_batal, 0) = 0 AND a.catatan_verifikator IS NOT NULL AND a.catatan_verifikator != ''), '') as CatatanVerifikator,
+			COALESCE((SELECT GROUP_CONCAT(CONCAT(a.aktivitas, ': ', a.catatan_evaluator) SEPARATOR '\n---\n') FROM aktivitasv2 a WHERE a.id_matrik_proker = mp_t.id AND COALESCE(a.is_batal, 0) = 0 AND a.catatan_evaluator IS NOT NULL AND a.catatan_evaluator != ''), '') as CatatanVerifikator,
 			COALESCE((SELECT SUM(COALESCE(r.total, r.qty_satuan * r.qty_paket * r.sbu, 0)) FROM aktivitasv2_rab r JOIN aktivitasv2 a ON a.id = r.id_aktivitasv2 WHERE a.id_matrik_proker = mp_t.id AND COALESCE(a.is_batal, 0) = 0), 0) as TotalAnggaran,
 			COALESCE((SELECT SUM(CASE WHEN a.realisasi IS NOT NULL THEN a.realisasi ELSE COALESCE((SELECT SUM(COALESCE(r2.total, r2.qty_satuan * r2.qty_paket * r2.sbu, 0)) FROM aktivitasv2_rab r2 WHERE r2.id_aktivitasv2 = a.id), 0) END) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp_t.id AND COALESCE(a.is_batal, 0) = 0), 0) as TotalRealisasi,
 			COALESCE((SELECT COUNT(*) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp_t.id AND a.realisasi IS NOT NULL AND COALESCE(a.is_batal, 0) = 0), 0) > 0 as HasRealisasi,
@@ -1875,7 +1875,7 @@ func (r *ProkerV3Repository) GetHistoryState(ctx context.Context, rawUuid string
 		StatusUpmf       string    `gorm:"column:status_upmf"`
 		StatusUpms       string    `gorm:"column:status_upms"`
 		CreatedAt        time.Time `gorm:"column:created_at"`
-		CatatanPenolakan string    `gorm:"column:catatan_penolakan"`
+		CatatanEvaluator string    `gorm:"column:catatan_evaluator"`
 	}
 	if mp.ID == 0 {
 		_ = r.db.WithContext(ctx).Table("aktivitasv2").Where("uuid = ?", rawUuid).First(&act).Error
@@ -1934,8 +1934,8 @@ func (r *ProkerV3Repository) GetHistoryState(ctx context.Context, rawUuid string
 				catatan = parentMp.CatatanAnggaran
 			}
 			createdAt = act.CreatedAt
-			if act.CatatanPenolakan != "" {
-				catatan = act.CatatanPenolakan
+			if act.CatatanEvaluator != "" {
+				catatan = act.CatatanEvaluator
 			}
 		}
 
@@ -2280,10 +2280,9 @@ func (r *ProkerV3Repository) UpdateStatus(ctx context.Context, req domain.Update
 			_ = r.db.WithContext(ctx).Table("aktivitasv2").
 				Where("id_matrik_proker = ? AND COALESCE(is_batal, 0) = 0", mp.ID).
 				Updates(map[string]interface{}{
-					"status_verifikator":  "ditolak",
-					"catatan_verifikator": catatanPenolakan,
-					"catatan_penolakan":   catatanPenolakan,
-					"updated_at":          time.Now(),
+					"status_verifikator": "ditolak",
+					"catatan_evaluator":  catatanPenolakan,
+					"updated_at":         time.Now(),
 				}).Error
 			toStateHistory = "ditolak verifikator"
 		} else if newStatus == "revisi" || strings.Contains(newStatus, "revisi") {
@@ -2294,10 +2293,9 @@ func (r *ProkerV3Repository) UpdateStatus(ctx context.Context, req domain.Update
 			_ = r.db.WithContext(ctx).Table("aktivitasv2").
 				Where("id_matrik_proker = ? AND COALESCE(is_batal, 0) = 0 AND COALESCE(status_verifikator, '') NOT IN ('diterima', 'disetujui')", mp.ID).
 				Updates(map[string]interface{}{
-					"status_verifikator":  "ditolak",
-					"catatan_verifikator": catatanPenolakan,
-					"catatan_penolakan":   catatanPenolakan,
-					"updated_at":          time.Now(),
+					"status_verifikator": "ditolak",
+					"catatan_evaluator":  catatanPenolakan,
+					"updated_at":         time.Now(),
 				}).Error
 			toStateHistory = "revisi verifikator"
 		} else if newStatus == "draft" || newStatus == "draf" {
@@ -2319,10 +2317,10 @@ func (r *ProkerV3Repository) UpdateStatus(ctx context.Context, req domain.Update
 			_ = r.db.WithContext(ctx).Table("aktivitasv2").
 				Where("id_matrik_proker = ? AND COALESCE(is_batal, 0) = 0", mp.ID).
 				Updates(map[string]interface{}{
-					"status_evaluator":    "disetujui",
-					"status_verifikator":  "diterima",
-					"catatan_verifikator": "",
-					"updated_at":          time.Now(),
+					"status_evaluator":   "disetujui",
+					"status_verifikator": "diterima",
+					"catatan_evaluator":  "",
+					"updated_at":         time.Now(),
 				}).Error
 			toStateHistory = "terima verifikator"
 
@@ -2383,10 +2381,9 @@ func (r *ProkerV3Repository) UpdateStatus(ctx context.Context, req domain.Update
 			_ = r.db.WithContext(ctx).Table("aktivitasv2").
 				Where("id_matrik_proker = ? AND COALESCE(is_batal, 0) = 0 AND COALESCE(status_verifikator, '') NOT IN ('diterima', 'disetujui')", mp.ID).
 				Updates(map[string]interface{}{
-					"status_verifikator":  "ditolak",
-					"catatan_verifikator": catatanPenolakan,
-					"catatan_penolakan":   catatanPenolakan,
-					"updated_at":          time.Now(),
+					"status_verifikator": "ditolak",
+					"catatan_evaluator":  catatanPenolakan,
+					"updated_at":         time.Now(),
 				}).Error
 			toStateHistory = "revisi"
 		} else if newStatus == "terima_anggaran" {
@@ -2408,9 +2405,9 @@ func (r *ProkerV3Repository) UpdateStatus(ctx context.Context, req domain.Update
 			_ = r.db.WithContext(ctx).Table("aktivitasv2").
 				Where("id_matrik_proker = ? AND COALESCE(is_batal, 0) = 0", mp.ID).
 				Updates(map[string]interface{}{
-					"status_verifikator":  "diterima",
-					"catatan_verifikator": "",
-					"updated_at":          time.Now(),
+					"status_verifikator": "diterima",
+					"catatan_evaluator":  "",
+					"updated_at":         time.Now(),
 				}).Error
 			fromStateHistory = "diajukan"
 			toStateHistory = "terima verifikator"
@@ -2430,6 +2427,10 @@ func (r *ProkerV3Repository) UpdateStatus(ctx context.Context, req domain.Update
 		}
 	}
 
+	actorID, actorName, actorUsername := commoninfra.ResolveHistoryActor(
+		ctx, r.db, req.UserID, req.ActorUUID, req.UserName, req.ActorUsername,
+	)
+
 	mpIDInt := int(mp.ID)
 	_ = r.RecordHistoryState(ctx, &domain.HistoryState{
 		UUID:           uuid.New(),
@@ -2440,11 +2441,11 @@ func (r *ProkerV3Repository) UpdateStatus(ctx context.Context, req domain.Update
 		ToState:        toStateHistory,
 		Role:           level,
 		Action:         toStateHistory,
-		ActorID:        req.UserID,
-		ActorName:      userName,
-		ActorUsername:  userName,
-		UserID:         req.UserID,
-		UserName:       userName,
+		ActorID:        actorID,
+		ActorName:      actorName,
+		ActorUsername:  actorUsername,
+		UserID:         actorID,
+		UserName:       actorName,
 		Catatan:        catatanPenolakan,
 		CreatedAt:      time.Now(),
 	})

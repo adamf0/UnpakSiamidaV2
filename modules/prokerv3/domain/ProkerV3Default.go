@@ -181,6 +181,8 @@ type UpdateStatusRequest struct {
 	UserFU           string
 	UserID           *int
 	UserName         string
+	ActorUUID        string
+	ActorUsername    string
 }
 
 type UpdateStatusResult struct {

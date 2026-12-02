@@ -90,7 +90,7 @@ func (r *AktivitasV2Repository) populateProkerSummary(ctx context.Context, where
 			COALESCE((SELECT COUNT(*) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp.id AND COALESCE(a.is_batal, 0) = 0 AND a.status_verifikator IN ('diajukan', 'menunggu')), 0) as TotalAktivitasDiajukanVerifikator,
 			COALESCE((SELECT COUNT(*) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp.id AND COALESCE(a.is_batal, 0) = 0 AND a.terima_anggaran_at IS NOT NULL), 0) as TotalAktivitasTerimaAnggaran,
 			0 as TotalAktivitasTolakAnggaran,
-			COALESCE((SELECT GROUP_CONCAT(CONCAT(a.aktivitas, ': ', a.catatan_verifikator) SEPARATOR '\n') FROM aktivitasv2 a WHERE a.id_matrik_proker = mp.id AND COALESCE(a.is_batal, 0) = 0 AND a.catatan_verifikator IS NOT NULL AND a.catatan_verifikator != ''), '') as CatatanVerifikator,
+			COALESCE((SELECT GROUP_CONCAT(CONCAT(a.aktivitas, ': ', a.catatan_evaluator) SEPARATOR '\n') FROM aktivitasv2 a WHERE a.id_matrik_proker = mp.id AND COALESCE(a.is_batal, 0) = 0 AND a.catatan_evaluator IS NOT NULL AND a.catatan_evaluator != ''), '') as CatatanVerifikator,
 			COALESCE((SELECT SUM(COALESCE(r.total, r.qty_satuan * r.qty_paket * r.sbu, 0)) FROM aktivitasv2_rab r JOIN aktivitasv2 a ON a.id = r.id_aktivitasv2 WHERE a.id_matrik_proker = mp.id AND COALESCE(a.is_batal, 0) = 0), 0) as TotalAnggaran
 		`).
 		Joins("LEFT JOIN v_fakultas_unit fu ON mp.id_fakultas_unit = fu.id").
@@ -799,7 +799,6 @@ func (r *AktivitasV2Repository) GetAktivitasByMatrikId(ctx context.Context, matr
 				}
 				return "diajukan"
 			}(),
-			CatatanPenolakan: a.CatatanPenolakan,
 			StatusVerifikator: func() string {
 				if a.StatusLpm == "disetujui" {
 					return "terima_verifikator"
@@ -812,7 +811,6 @@ func (r *AktivitasV2Repository) GetAktivitasByMatrikId(ctx context.Context, matr
 				}
 				return "menunggu"
 			}(),
-			CatatanVerifikator: a.CatatanPenolakan,
 			StatusEvaluator: func() string {
 				if a.StatusEvaluator != "" {
 					return a.StatusEvaluator
@@ -822,12 +820,7 @@ func (r *AktivitasV2Repository) GetAktivitasByMatrikId(ctx context.Context, matr
 				}
 				return "menunggu"
 			}(),
-			CatatanEvaluator: func() string {
-				if a.CatatanEvaluator != "" {
-					return a.CatatanEvaluator
-				}
-				return a.CatatanVerifikator
-			}(),
+			CatatanEvaluator: a.CatatanEvaluator,
 			StatusUpml:       a.StatusUpml,
 			CatatanTolakUpml: a.CatatanTolakUpml,
 			StatusUpmf:       a.StatusUpmf,
@@ -963,7 +956,6 @@ func (r *AktivitasV2Repository) GetAktivitasByUuid(ctx context.Context, uid uuid
 			}
 			return "diajukan"
 		}(),
-		CatatanPenolakan: a.CatatanPenolakan,
 		StatusVerifikator: func() string {
 			if a.StatusLpm == "disetujui" {
 				return "terima_verifikator"
@@ -976,7 +968,6 @@ func (r *AktivitasV2Repository) GetAktivitasByUuid(ctx context.Context, uid uuid
 			}
 			return "menunggu"
 		}(),
-		CatatanVerifikator: a.CatatanPenolakan,
 		StatusEvaluator: func() string {
 			if a.StatusEvaluator != "" {
 				return a.StatusEvaluator
@@ -986,12 +977,7 @@ func (r *AktivitasV2Repository) GetAktivitasByUuid(ctx context.Context, uid uuid
 			}
 			return "menunggu"
 		}(),
-		CatatanEvaluator: func() string {
-			if a.CatatanEvaluator != "" {
-				return a.CatatanEvaluator
-			}
-			return a.CatatanVerifikator
-		}(),
+		CatatanEvaluator: a.CatatanEvaluator,
 		StatusUpml:       a.StatusUpml,
 		CatatanTolakUpml: a.CatatanTolakUpml,
 		StatusUpmf:       a.StatusUpmf,
@@ -1236,8 +1222,6 @@ func (r *AktivitasV2Repository) UpdateStatus(ctx context.Context, req domain.Upd
 		updates["status_verifikator"] = "draft"
 		updates["status_evaluator"] = "draft"
 		updates["status_lpm"] = "menunggu"
-		updates["catatan_penolakan"] = ""
-		updates["catatan_verifikator"] = ""
 		updates["catatan_evaluator"] = ""
 		updates["catatan_tolak_lpm"] = ""
 	} else if status == "diajukan" {
@@ -1269,17 +1253,14 @@ func (r *AktivitasV2Repository) UpdateStatus(ctx context.Context, req domain.Upd
 				updates["status_evaluator"] = "disetujui"
 				updates["catatan_evaluator"] = ""
 				updates["status_verifikator"] = "diterima"
-				updates["catatan_verifikator"] = ""
 			} else if status == "ditolak" || status == "revisi" {
 				updates["status_evaluator"] = "ditolak"
 				updates["catatan_evaluator"] = req.CatatanPenolakan
 				updates["status_verifikator"] = "ditolak"
-				updates["catatan_verifikator"] = req.CatatanPenolakan
 			} else if status == "draft" {
 				updates["status_evaluator"] = "draft"
 				updates["catatan_evaluator"] = ""
 				updates["status_verifikator"] = "draft"
-				updates["catatan_verifikator"] = ""
 			}
 		case "lpm", "admin", "upms", "upmf", "fakultas", "upml":
 			curEval := strings.ToLower(strings.TrimSpace(act.StatusEvaluator))
@@ -1376,16 +1357,13 @@ func (r *AktivitasV2Repository) UpdateStatus(ctx context.Context, req domain.Upd
 			// generic / auditee
 			if status == "disetujui" || status == "diterima" {
 				updates["status_verifikator"] = "diterima"
-				updates["catatan_verifikator"] = ""
+				updates["catatan_evaluator"] = ""
 			} else if status == "ditolak" || status == "revisi" {
 				updates["status_verifikator"] = "ditolak"
-				updates["catatan_verifikator"] = req.CatatanPenolakan
+				updates["catatan_evaluator"] = req.CatatanPenolakan
 			} else if status == "draft" {
 				updates["status_verifikator"] = "draft"
-				updates["catatan_verifikator"] = ""
-			}
-			if req.CatatanPenolakan != "" {
-				updates["catatan_penolakan"] = req.CatatanPenolakan
+				updates["catatan_evaluator"] = ""
 			}
 		}
 	}
@@ -1397,6 +1375,93 @@ func (r *AktivitasV2Repository) UpdateStatus(ctx context.Context, req domain.Upd
 	if act.IdMatrikProker != nil && *act.IdMatrikProker > 0 {
 		_, _, _ = commoninfra.SyncMatrixProkerStatus(ctx, r.db, uint(*act.IdMatrikProker))
 	}
+
+	// Catat riwayat transisi status aktivitas ke history_state
+	fromState := strings.TrimSpace(act.StatusVerifikator)
+	toState := status
+	switch role {
+	case "evaluator":
+		if strings.TrimSpace(act.StatusEvaluator) != "" {
+			fromState = strings.TrimSpace(act.StatusEvaluator)
+		}
+		if status == "disetujui" || status == "diterima" || status == "terima_verifikator" {
+			toState = "terima verifikator"
+		} else if status == "ditolak" || status == "revisi" {
+			toState = "ditolak evaluator"
+		}
+	case "upms":
+		if strings.TrimSpace(act.StatusUpms) != "" {
+			fromState = strings.TrimSpace(act.StatusUpms)
+		}
+		if status == "disetujui" || status == "diterima" || status == "terima_verifikator" {
+			toState = "disetujui upms"
+		} else if status == "ditolak" || status == "revisi" {
+			toState = "ditolak upms"
+		}
+	case "upmf", "fakultas":
+		if strings.TrimSpace(act.StatusUpmf) != "" {
+			fromState = strings.TrimSpace(act.StatusUpmf)
+		}
+		if status == "disetujui" || status == "diterima" || status == "terima_verifikator" {
+			toState = "disetujui upmf"
+		} else if status == "ditolak" || status == "revisi" {
+			toState = "ditolak upmf"
+		}
+	case "upml":
+		if strings.TrimSpace(act.StatusUpml) != "" {
+			fromState = strings.TrimSpace(act.StatusUpml)
+		}
+		if status == "disetujui" || status == "diterima" || status == "terima_verifikator" {
+			toState = "disetujui upml"
+		} else if status == "ditolak" || status == "revisi" {
+			toState = "ditolak upml"
+		}
+	case "lpm", "admin":
+		if strings.TrimSpace(act.StatusLpm) != "" {
+			fromState = strings.TrimSpace(act.StatusLpm)
+		}
+		if status == "disetujui" || status == "diterima" || status == "terima_verifikator" {
+			toState = "disetujui lpm"
+		} else if status == "ditolak" || status == "revisi" {
+			toState = "ditolak lpm"
+		}
+	}
+	if fromState == "" {
+		fromState = "draft"
+	}
+	if role == "" {
+		role = "user"
+	}
+
+	actorID, actorName, actorUsername := commoninfra.ResolveHistoryActor(
+		ctx, r.db, req.UserID, req.ActorUUID, req.UserName, req.ActorUsername,
+	)
+
+	var mpIDPtr *int
+	if act.IdMatrikProker != nil && *act.IdMatrikProker > 0 {
+		v := int(*act.IdMatrikProker)
+		mpIDPtr = &v
+	}
+	actIDInt := int(act.ID)
+	now := time.Now()
+	_ = r.db.WithContext(ctx).Table("history_state").Create(map[string]interface{}{
+		"uuid":             uuid.NewString(),
+		"id_matrik_proker": mpIDPtr,
+		"id_aktivitas":     &actIDInt,
+		"entity_type":      "aktivitas",
+		"entity_uuid":      act.UUID.String(),
+		"from_state":       fromState,
+		"to_state":         toState,
+		"role":             role,
+		"action":           toState,
+		"actor_id":         actorID,
+		"actor_name":       actorName,
+		"actor_username":   actorUsername,
+		"user_id":          actorID,
+		"user_name":        actorName,
+		"catatan":          req.CatatanPenolakan,
+		"created_at":       now,
+	}).Error
 
 	return &domain.UpdateStatusResult{
 		Message:          "Status aktivitas berhasil diubah",
@@ -1432,9 +1497,8 @@ func (r *AktivitasV2Repository) UpdateCatatanEvaluator(ctx context.Context, uid 
 
 	// Hanya perbarui catatan tanpa mengubah status aktivitas maupun status program kerja
 	if err := r.db.WithContext(ctx).Model(&act).Updates(map[string]interface{}{
-		"catatan_evaluator":   trimmed,
-		"catatan_verifikator": trimmed,
-		"updated_at":          time.Now(),
+		"catatan_evaluator": trimmed,
+		"updated_at":        time.Now(),
 	}).Error; err != nil {
 		return nil, err
 	}

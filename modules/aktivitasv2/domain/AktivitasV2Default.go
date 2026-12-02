@@ -71,9 +71,7 @@ type AktivitasV2Default struct {
 	TerimaAnggaranAt      *time.Time                  `json:"TerimaAnggaranAt"`
 	Pencairan             *float64                    `json:"Pencairan"`
 	Status                string                      `json:"Status"`
-	CatatanPenolakan      string                      `json:"CatatanPenolakan"`
 	StatusVerifikator     string                      `json:"StatusVerifikator"`
-	CatatanVerifikator    string                      `json:"CatatanVerifikator"`
 	StatusEvaluator       string                      `json:"StatusEvaluator"`
 	CatatanEvaluator      string                      `json:"CatatanEvaluator"`
 	StatusUpml            string                      `json:"StatusUpml"`
@@ -227,6 +225,8 @@ type UpdateStatusRequest struct {
 	CatatanPenolakan string    `json:"catatan_penolakan"`
 	UserID           *int      `json:"user_id"`
 	UserName         string    `json:"user_name"`
+	ActorUUID        string    `json:"actor_uuid"`
+	ActorUsername    string    `json:"actor_username"`
 }
 
 type UpdateStatusResult struct {

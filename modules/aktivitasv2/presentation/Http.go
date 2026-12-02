@@ -756,11 +756,24 @@ func UpdateAktivitasStatusHandler(c *fiber.Ctx) error {
 	level, _ := commonpresentation.GetUserInfo(c)
 	level = strings.ToLower(strings.TrimSpace(level))
 	userName := ""
+	actorUUID := ""
+	actorUsername := ""
+	var userID *int
 	if u, ok := c.Locals("user").(*commonpresentation.Account); ok && u != nil {
-		userName = u.Name
+		actorUUID = strings.TrimSpace(u.UUID)
+		actorUsername = strings.TrimSpace(u.NidnUsername)
+		userName = strings.TrimSpace(u.Name)
 		if userName == "" {
-			userName = u.NidnUsername
+			userName = actorUsername
 		}
+	}
+	if actorUUID == "" {
+		if sid, ok := c.Locals("sid").(string); ok {
+			actorUUID = strings.TrimSpace(sid)
+		}
+	}
+	if uid, ok := c.Locals("user_id").(int); ok && uid > 0 {
+		userID = &uid
 	}
 
 	parsedUuid, err := uuid.Parse(rawUuid)
@@ -781,7 +794,10 @@ func UpdateAktivitasStatusHandler(c *fiber.Ctx) error {
 		Status:           c.FormValue("status"),
 		Role:             reqRole,
 		CatatanPenolakan: catatanPenolakan,
+		UserID:           userID,
 		UserName:         userName,
+		ActorUUID:        actorUUID,
+		ActorUsername:    actorUsername,
 	}
 
 	if repoAktivitas == nil {

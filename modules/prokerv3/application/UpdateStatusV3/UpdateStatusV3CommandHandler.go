@@ -28,6 +28,8 @@ func (h *UpdateStatusV3CommandHandler) Handle(ctx context.Context, cmd UpdateSta
 		UserFU:           cmd.UserFU,
 		UserID:           cmd.UserID,
 		UserName:         cmd.UserName,
+		ActorUUID:        cmd.ActorUUID,
+		ActorUsername:    cmd.ActorUsername,
 	}
 
 	return h.Repo.UpdateStatus(ctx, req)
