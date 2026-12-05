@@ -7,13 +7,18 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"gorm.io/gorm"
 )
 
 type TahunRenstraRepository struct {
-	db *gorm.DB
+	db             *gorm.DB
+	defaultCacheMu sync.RWMutex
+	defaultCache   []domainTahunRenstra.TahunRenstra
+	defaultTotal   int64
+	defaultCacheAt time.Time
 }
 
 func NewTahunRenstraRepository(db *gorm.DB) domainTahunRenstra.ITahunRenstraRepository {
@@ -62,6 +67,21 @@ func (r *TahunRenstraRepository) GetAll(
 
 	var TahunRenstras = make([]domainTahunRenstra.TahunRenstra, 0)
 	var total int64
+
+	// shortcut: 5-minute in-memory cache for unfiltered GetAll; invalidate if v_tahun_renstra updates need instant visibility
+	isDefaultQuery := strings.TrimSpace(search) == "" && len(searchFilters) == 0 && (page == nil || limit == nil || *limit <= 0)
+	if isDefaultQuery {
+		const tahunCacheTTL = 5 * time.Minute
+		r.defaultCacheMu.RLock()
+		if len(r.defaultCache) > 0 && time.Since(r.defaultCacheAt) < tahunCacheTTL {
+			out := make([]domainTahunRenstra.TahunRenstra, len(r.defaultCache))
+			copy(out, r.defaultCache)
+			tot := r.defaultTotal
+			r.defaultCacheMu.RUnlock()
+			return out, tot, nil
+		}
+		r.defaultCacheMu.RUnlock()
+	}
 
 	db := r.db.WithContext(ctx).Model(&domainTahunRenstra.TahunRenstra{})
 	db = db.Where("status COLLATE utf8mb4_unicode_ci IN ('active', 'no-active')")
@@ -134,16 +154,13 @@ func (r *TahunRenstraRepository) GetAll(
 	}
 
 	// -------------------------------
-	// COUNT
+	// COUNT & PAGINATION
 	// -------------------------------
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-
-	// -------------------------------
-	// PAGINATION
-	// -------------------------------
-	if page != nil && limit != nil && *limit > 0 {
+	isPaginated := page != nil && limit != nil && *limit > 0
+	if isPaginated {
+		if err := db.Count(&total).Error; err != nil {
+			return nil, 0, err
+		}
 		p := *page
 		l := *limit
 
@@ -160,6 +177,9 @@ func (r *TahunRenstraRepository) GetAll(
 	// -------------------------------
 	if err := db.Order("tahun DESC").Find(&TahunRenstras).Error; err != nil {
 		return nil, 0, err
+	}
+	if !isPaginated {
+		total = int64(len(TahunRenstras))
 	}
 
 	// Pastikan tahun 2023 selalu muncul di list
@@ -182,7 +202,7 @@ func (r *TahunRenstraRepository) GetAll(
 	var abacYears []string
 	_ = r.db.WithContext(ctx).Table("userv3_abac").
 		Distinct("tahun").
-		Where("tahun IS NOT NULL AND tahun != '' AND LOWER(role) IN ('upms', 'upmf', 'upml')").
+		Where("tahun IS NOT NULL AND tahun != '' AND role IN ('upms', 'upmf', 'upml')").
 		Pluck("tahun", &abacYears).Error
 
 	existingYearMap := make(map[string]bool)
@@ -200,6 +220,15 @@ func (r *TahunRenstraRepository) GetAll(
 			}}, TahunRenstras...)
 			total++
 		}
+	}
+
+	if isDefaultQuery {
+		r.defaultCacheMu.Lock()
+		r.defaultCache = make([]domainTahunRenstra.TahunRenstra, len(TahunRenstras))
+		copy(r.defaultCache, TahunRenstras)
+		r.defaultTotal = total
+		r.defaultCacheAt = time.Now()
+		r.defaultCacheMu.Unlock()
 	}
 
 	return TahunRenstras, total, nil

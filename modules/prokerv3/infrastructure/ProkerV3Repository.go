@@ -20,12 +20,15 @@ import (
 )
 
 type ProkerV3Repository struct {
-	db         *gorm.DB
-	dbIku      *gorm.DB
-	dbSiakun   *gorm.DB
-	coaCacheMu sync.RWMutex
-	coaCache   []domain.CoaItem
-	coaCacheAt time.Time
+	db             *gorm.DB
+	dbIku          *gorm.DB
+	dbSiakun       *gorm.DB
+	coaCacheMu     sync.RWMutex
+	coaCache       []domain.CoaItem
+	coaCacheAt     time.Time
+	optionsCacheMu sync.RWMutex
+	optionsCache   *domain.ProkerOptionsResult
+	optionsCacheAt time.Time
 }
 
 func NewProkerV3Repository(db *gorm.DB, dbs ...*gorm.DB) domain.IProkerV3Repository {
@@ -129,10 +132,10 @@ func (r *ProkerV3Repository) hydrateProkerAggregates(ctx context.Context, list [
 				SELECT r.id_aktivitasv2, SUM(COALESCE(r.total, r.qty_satuan * r.qty_paket * r.sbu, 0)) as rab_sum
 				FROM aktivitasv2_rab r
 				JOIN aktivitasv2 a2 ON a2.id = r.id_aktivitasv2
-				WHERE a2.id_matrik_proker IN ? AND COALESCE(a2.is_batal, 0) = 0
+				WHERE a2.id_matrik_proker IN ? AND (a2.is_batal = 0 OR a2.is_batal IS NULL)
 				GROUP BY r.id_aktivitasv2
 			) rab ON rab.id_aktivitasv2 = a.id
-			WHERE a.id_matrik_proker IN ? AND COALESCE(a.is_batal, 0) = 0
+			WHERE a.id_matrik_proker IN ? AND (a.is_batal = 0 OR a.is_batal IS NULL)
 			GROUP BY a.id_matrik_proker
 		`, prokerIDs, prokerIDs).Scan(&actRows).Error
 		for _, row := range actRows {
@@ -143,13 +146,17 @@ func (r *ProkerV3Repository) hydrateProkerAggregates(ctx context.Context, list [
 			IDMatrikProker uint  `gorm:"column:id_matrik_proker"`
 			Cnt            int64 `gorm:"column:cnt"`
 		}
-		_ = r.db.WithContext(ctx).Table("matrix_proker_dokumen").
+		docQ := r.db.WithContext(ctx).Table("matrix_proker_dokumen").
 			Select("id_matrik_proker, COUNT(*) as cnt").
-			Where("id_matrik_proker IN ? AND deleted_at IS NULL", prokerIDs).
-			Group("id_matrik_proker").
-			Scan(&docRows).Error
+			Where("deleted_at IS NULL")
+		if len(prokerIDs) <= 100 {
+			docQ = docQ.Where("id_matrik_proker IN ?", prokerIDs)
+		}
+		_ = docQ.Group("id_matrik_proker").Scan(&docRows).Error
 		for _, row := range docRows {
-			docCountMap[row.IDMatrikProker] = row.Cnt
+			if _, ok := prokerIDSet[row.IDMatrikProker]; ok {
+				docCountMap[row.IDMatrikProker] = row.Cnt
+			}
 		}
 	}
 
@@ -861,7 +868,7 @@ func (r *ProkerV3Repository) GetAll(
 		JOIN template_renstra tr ON mtr.id_template_renstra = tr.id
 		WHERE prog.deleted_at IS NULL
 		  AND tr.fakultas_unit IS NOT NULL AND tr.fakultas_unit > 0
-		  AND (mt_p.tahun IS NULL OR mt_p.tahun = '' OR CAST(tr.tahun AS CHAR) = CAST(mt_p.tahun AS CHAR))
+		  AND (mt_p.tahun IS NULL OR mt_p.tahun = '' OR tr.tahun = mt_p.tahun)
 		  AND NOT EXISTS (
 			  SELECT 1 FROM matrix_proker mp2 
 			  WHERE mp2.id_mata_program = prog.id 
@@ -1133,9 +1140,12 @@ func (r *ProkerV3Repository) GetAll(
 		db = db.Where("mp_t.deleted_at IS NULL")
 	}
 
-	// Count Total
-	if err := db.Count(&total).Error; err != nil {
-		return nil, 0, err
+	// Count Total hanya diperlukan saat pagination aktif (mode=all langsung ambil dari len(list))
+	isPaginated := limit != nil && *limit > 0
+	if isPaginated {
+		if err := db.Count(&total).Error; err != nil {
+			return nil, 0, err
+		}
 	}
 
 	// Order by deleted_at / id DESC
@@ -1146,7 +1156,7 @@ func (r *ProkerV3Repository) GetAll(
 	}
 
 	// Pagination
-	if limit != nil && *limit > 0 {
+	if isPaginated {
 		db = db.Limit(*limit)
 		if page != nil && *page > 0 {
 			offset := (*page - 1) * (*limit)
@@ -1156,6 +1166,9 @@ func (r *ProkerV3Repository) GetAll(
 
 	if err := db.Find(&list).Error; err != nil {
 		return nil, 0, err
+	}
+	if !isPaginated {
+		total = int64(len(list))
 	}
 
 	if len(list) > 0 {
@@ -1648,6 +1661,16 @@ func (r *ProkerV3Repository) GetAktivitasOptionsByMatrikId(ctx context.Context, 
 // ------------------------
 
 func (r *ProkerV3Repository) GetOptions(ctx context.Context) (*domain.ProkerOptionsResult, error) {
+	// shortcut: 5-minute in-memory cache for static master options; invalidate if master unit/standar/indikator changes need instant visibility
+	const optionsCacheTTL = 5 * time.Minute
+	r.optionsCacheMu.RLock()
+	if r.optionsCache != nil && time.Since(r.optionsCacheAt) < optionsCacheTTL {
+		cached := r.optionsCache
+		r.optionsCacheMu.RUnlock()
+		return cached, nil
+	}
+	r.optionsCacheMu.RUnlock()
+
 	var units []domain.ProkerUnitOption
 	_ = r.db.WithContext(ctx).Table("v_fakultas_unit fu").
 		Select(`
@@ -1689,12 +1712,17 @@ func (r *ProkerV3Repository) GetOptions(ctx context.Context) (*domain.ProkerOpti
 		Order("indikator ASC").
 		Scan(&indikators).Error
 
-	return &domain.ProkerOptionsResult{
+	res := &domain.ProkerOptionsResult{
 		Units:      units,
 		Tahuns:     tahuns,
 		Standars:   standars,
 		Indikators: indikators,
-	}, nil
+	}
+	r.optionsCacheMu.Lock()
+	r.optionsCache = res
+	r.optionsCacheAt = time.Now()
+	r.optionsCacheMu.Unlock()
+	return res, nil
 }
 
 func (r *ProkerV3Repository) GetTargetUnpak(ctx context.Context, tahun, indikatorParam, unitParam string) (*domain.TargetUnpakResult, error) {
