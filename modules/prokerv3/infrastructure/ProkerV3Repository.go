@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -19,9 +20,12 @@ import (
 )
 
 type ProkerV3Repository struct {
-	db       *gorm.DB
-	dbIku    *gorm.DB
-	dbSiakun *gorm.DB
+	db         *gorm.DB
+	dbIku      *gorm.DB
+	dbSiakun   *gorm.DB
+	coaCacheMu sync.RWMutex
+	coaCache   []domain.CoaItem
+	coaCacheAt time.Time
 }
 
 func NewProkerV3Repository(db *gorm.DB, dbs ...*gorm.DB) domain.IProkerV3Repository {
@@ -33,6 +37,210 @@ func NewProkerV3Repository(db *gorm.DB, dbs ...*gorm.DB) domain.IProkerV3Reposit
 		repo.dbSiakun = dbs[1]
 	}
 	return repo
+}
+
+// fetchIkuListMap memuat daftar id_iku per id_indikator_renstra dalam 1 query batch.
+func (r *ProkerV3Repository) fetchIkuListMap(ctx context.Context, indikatorIDs []int) map[int]string {
+	res := make(map[int]string, len(indikatorIDs))
+	if len(indikatorIDs) == 0 {
+		return res
+	}
+	var rows []struct {
+		ID      int    `gorm:"column:id_indikator_renstra"`
+		IkuList string `gorm:"column:iku_list"`
+	}
+	_ = r.db.WithContext(ctx).Table("indikator_renstra_iku").
+		Select("id_indikator_renstra, COALESCE(GROUP_CONCAT(id_iku ORDER BY id_iku SEPARATOR ','), '') as iku_list").
+		Where("id_indikator_renstra IN ?", indikatorIDs).
+		Group("id_indikator_renstra").
+		Scan(&rows).Error
+	for _, row := range rows {
+		res[row.ID] = row.IkuList
+	}
+	return res
+}
+
+// hydrateProkerAggregates mengisi agregasi aktivitas, RAB, dokumen, risiko, dan IKU secara batch
+// untuk menggantikan 13 correlated subquery per baris di GetAll dan GetByUuid.
+func (r *ProkerV3Repository) hydrateProkerAggregates(ctx context.Context, list []domain.ProkerV3Default) {
+	if len(list) == 0 {
+		return
+	}
+
+	prokerIDSet := make(map[uint]struct{}, len(list))
+	var prokerIDs []uint
+	mpIDSet := make(map[int]struct{}, len(list))
+	var mpIDs []int
+	indIDSet := make(map[int]struct{}, len(list))
+	var indIDs []int
+
+	for _, item := range list {
+		if item.ID > 0 {
+			if _, ok := prokerIDSet[item.ID]; !ok {
+				prokerIDSet[item.ID] = struct{}{}
+				prokerIDs = append(prokerIDs, item.ID)
+			}
+		}
+		if item.IdMataProgram != nil && *item.IdMataProgram > 0 {
+			if _, ok := mpIDSet[*item.IdMataProgram]; !ok {
+				mpIDSet[*item.IdMataProgram] = struct{}{}
+				mpIDs = append(mpIDs, *item.IdMataProgram)
+			}
+		}
+		if item.IdIndikator != nil && *item.IdIndikator > 0 {
+			if _, ok := indIDSet[*item.IdIndikator]; !ok {
+				indIDSet[*item.IdIndikator] = struct{}{}
+				indIDs = append(indIDs, *item.IdIndikator)
+			}
+		}
+	}
+
+	type actAggRow struct {
+		IDMatrikProker                    uint    `gorm:"column:id_matrik_proker"`
+		TotalAktivitas                    int64   `gorm:"column:TotalAktivitas"`
+		TotalAktivitasTerimaVerifikator   int64   `gorm:"column:TotalAktivitasTerimaVerifikator"`
+		TotalAktivitasTolakVerifikator    int64   `gorm:"column:TotalAktivitasTolakVerifikator"`
+		TotalAktivitasDiajukanVerifikator int64   `gorm:"column:TotalAktivitasDiajukanVerifikator"`
+		TotalAktivitasTerimaAnggaran      int64   `gorm:"column:TotalAktivitasTerimaAnggaran"`
+		CatatanVerifikator                string  `gorm:"column:CatatanVerifikator"`
+		TotalAnggaran                     float64 `gorm:"column:TotalAnggaran"`
+		TotalRealisasi                    float64 `gorm:"column:TotalRealisasi"`
+		HasRealisasi                      bool    `gorm:"column:HasRealisasi"`
+	}
+	actAggMap := make(map[uint]actAggRow, len(prokerIDs))
+	docCountMap := make(map[uint]int64, len(prokerIDs))
+
+	if len(prokerIDs) > 0 {
+		var actRows []actAggRow
+		_ = r.db.WithContext(ctx).Raw(`
+			SELECT
+				a.id_matrik_proker,
+				COUNT(*) as TotalAktivitas,
+				COALESCE(SUM(CASE WHEN a.status_verifikator IN ('diterima', 'disetujui', 'terima_verifikator') THEN 1 ELSE 0 END), 0) as TotalAktivitasTerimaVerifikator,
+				COALESCE(SUM(CASE WHEN a.status_verifikator IN ('ditolak', 'revisi') THEN 1 ELSE 0 END), 0) as TotalAktivitasTolakVerifikator,
+				COALESCE(SUM(CASE WHEN a.status_verifikator IN ('diajukan', 'menunggu') THEN 1 ELSE 0 END), 0) as TotalAktivitasDiajukanVerifikator,
+				COALESCE(SUM(CASE WHEN a.terima_anggaran_at IS NOT NULL THEN 1 ELSE 0 END), 0) as TotalAktivitasTerimaAnggaran,
+				COALESCE(GROUP_CONCAT(CASE WHEN a.catatan_evaluator IS NOT NULL AND a.catatan_evaluator != '' THEN CONCAT(a.aktivitas, ': ', a.catatan_evaluator) END SEPARATOR '\n---\n'), '') as CatatanVerifikator,
+				COALESCE(SUM(COALESCE(rab.rab_sum, 0)), 0) as TotalAnggaran,
+				COALESCE(SUM(CASE WHEN a.realisasi IS NOT NULL THEN a.realisasi ELSE COALESCE(rab.rab_sum, 0) END), 0) as TotalRealisasi,
+				COALESCE(SUM(CASE WHEN a.realisasi IS NOT NULL THEN 1 ELSE 0 END), 0) > 0 as HasRealisasi
+			FROM aktivitasv2 a
+			LEFT JOIN (
+				SELECT r.id_aktivitasv2, SUM(COALESCE(r.total, r.qty_satuan * r.qty_paket * r.sbu, 0)) as rab_sum
+				FROM aktivitasv2_rab r
+				JOIN aktivitasv2 a2 ON a2.id = r.id_aktivitasv2
+				WHERE a2.id_matrik_proker IN ? AND COALESCE(a2.is_batal, 0) = 0
+				GROUP BY r.id_aktivitasv2
+			) rab ON rab.id_aktivitasv2 = a.id
+			WHERE a.id_matrik_proker IN ? AND COALESCE(a.is_batal, 0) = 0
+			GROUP BY a.id_matrik_proker
+		`, prokerIDs, prokerIDs).Scan(&actRows).Error
+		for _, row := range actRows {
+			actAggMap[row.IDMatrikProker] = row
+		}
+
+		var docRows []struct {
+			IDMatrikProker uint  `gorm:"column:id_matrik_proker"`
+			Cnt            int64 `gorm:"column:cnt"`
+		}
+		_ = r.db.WithContext(ctx).Table("matrix_proker_dokumen").
+			Select("id_matrik_proker, COUNT(*) as cnt").
+			Where("id_matrik_proker IN ? AND deleted_at IS NULL", prokerIDs).
+			Group("id_matrik_proker").
+			Scan(&docRows).Error
+		for _, row := range docRows {
+			docCountMap[row.IDMatrikProker] = row.Cnt
+		}
+	}
+
+	type riskKey struct {
+		mpID int
+		fuID int
+	}
+	type riskAgg struct {
+		cnt     int64
+		minPrio int
+	}
+	riskByUnit := make(map[riskKey]riskAgg)
+	riskByMp := make(map[int]riskAgg)
+	if len(mpIDs) > 0 {
+		var rRows []struct {
+			IDMataProgram  int    `gorm:"column:id_mata_program"`
+			IDFakultasUnit *int   `gorm:"column:id_fakultas_unit"`
+			Cnt            int64  `gorm:"column:cnt"`
+			MinPrio        int    `gorm:"column:min_prio"`
+		}
+		_ = r.db.WithContext(ctx).Table("risk_assessments").
+			Select("id_mata_program, id_fakultas_unit, COUNT(*) as cnt, MIN(CASE tingkat_risiko_awal WHEN 'T' THEN 1 WHEN 'M' THEN 2 WHEN 'R' THEN 3 ELSE 4 END) as min_prio").
+			Where("id_mata_program IN ?", mpIDs).
+			Group("id_mata_program, id_fakultas_unit").
+			Scan(&rRows).Error
+		for _, rr := range rRows {
+			aggAll := riskByMp[rr.IDMataProgram]
+			aggAll.cnt += rr.Cnt
+			if aggAll.minPrio == 0 || (rr.MinPrio > 0 && rr.MinPrio < aggAll.minPrio) {
+				aggAll.minPrio = rr.MinPrio
+			}
+			riskByMp[rr.IDMataProgram] = aggAll
+
+			if rr.IDFakultasUnit != nil {
+				k := riskKey{mpID: rr.IDMataProgram, fuID: *rr.IDFakultasUnit}
+				aggU := riskByUnit[k]
+				aggU.cnt += rr.Cnt
+				if aggU.minPrio == 0 || (rr.MinPrio > 0 && rr.MinPrio < aggU.minPrio) {
+					aggU.minPrio = rr.MinPrio
+				}
+				riskByUnit[k] = aggU
+			}
+		}
+	}
+
+	ikuListMap := r.fetchIkuListMap(ctx, indIDs)
+	prioToRisk := func(p int) string {
+		switch p {
+		case 1:
+			return "T"
+		case 2:
+			return "M"
+		case 3:
+			return "R"
+		default:
+			return ""
+		}
+	}
+
+	for i := range list {
+		if list[i].ID > 0 {
+			if agg, ok := actAggMap[list[i].ID]; ok {
+				list[i].TotalAktivitas = agg.TotalAktivitas
+				list[i].TotalAktivitasTerimaVerifikator = agg.TotalAktivitasTerimaVerifikator
+				list[i].TotalAktivitasTolakVerifikator = agg.TotalAktivitasTolakVerifikator
+				list[i].TotalAktivitasDiajukanVerifikator = agg.TotalAktivitasDiajukanVerifikator
+				list[i].TotalAktivitasTerimaAnggaran = agg.TotalAktivitasTerimaAnggaran
+				list[i].CatatanVerifikator = agg.CatatanVerifikator
+				list[i].TotalAnggaran = agg.TotalAnggaran
+				list[i].TotalRealisasi = agg.TotalRealisasi
+				list[i].HasRealisasi = agg.HasRealisasi
+			}
+			list[i].TotalDokumen = docCountMap[list[i].ID]
+		}
+		if list[i].IdMataProgram != nil && *list[i].IdMataProgram > 0 {
+			if list[i].IdFakultasUnit == nil {
+				if ra, ok := riskByMp[*list[i].IdMataProgram]; ok {
+					list[i].TotalRisiko = ra.cnt
+					list[i].TingkatRisiko = prioToRisk(ra.minPrio)
+				}
+			} else {
+				if ra, ok := riskByUnit[riskKey{mpID: *list[i].IdMataProgram, fuID: *list[i].IdFakultasUnit}]; ok {
+					list[i].TotalRisiko = ra.cnt
+					list[i].TingkatRisiko = prioToRisk(ra.minPrio)
+				}
+			}
+		}
+		if list[i].IdIndikator != nil && *list[i].IdIndikator > 0 {
+			list[i].IkuList = ikuListMap[*list[i].IdIndikator]
+		}
+	}
 }
 
 func formatTanggalIndo(t time.Time) string {
@@ -227,25 +435,7 @@ func (r *ProkerV3Repository) GetDefaultByUuid(ctx context.Context, uid uuid.UUID
 			COALESCE(mp_t.deleted_by_name, '') as DeletedByName,
 			COALESCE(mp_t.catatan_hapus, '') as CatatanHapus,
 			mp_t.created_at as CreatedAt,
-			mp_t.updated_at as UpdatedAt,
-			COALESCE((SELECT COUNT(*) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp_t.id AND COALESCE(a.is_batal, 0) = 0), 0) as TotalAktivitas,
-			COALESCE((SELECT COUNT(*) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp_t.id AND COALESCE(a.is_batal, 0) = 0 AND a.status_verifikator IN ('diterima', 'disetujui', 'terima_verifikator')), 0) as TotalAktivitasTerimaVerifikator,
-			COALESCE((SELECT COUNT(*) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp_t.id AND COALESCE(a.is_batal, 0) = 0 AND a.status_verifikator IN ('ditolak', 'revisi')), 0) as TotalAktivitasTolakVerifikator,
-			COALESCE((SELECT COUNT(*) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp_t.id AND COALESCE(a.is_batal, 0) = 0 AND a.status_verifikator IN ('diajukan', 'menunggu')), 0) as TotalAktivitasDiajukanVerifikator,
-			COALESCE((SELECT COUNT(*) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp_t.id AND COALESCE(a.is_batal, 0) = 0 AND a.terima_anggaran_at IS NOT NULL), 0) as TotalAktivitasTerimaAnggaran,
-			0 as TotalAktivitasTolakAnggaran,
-			COALESCE((SELECT GROUP_CONCAT(CONCAT(a.aktivitas, ': ', a.catatan_evaluator) SEPARATOR '\n---\n') FROM aktivitasv2 a WHERE a.id_matrik_proker = mp_t.id AND COALESCE(a.is_batal, 0) = 0 AND a.catatan_evaluator IS NOT NULL AND a.catatan_evaluator != ''), '') as CatatanVerifikator,
-			COALESCE((SELECT SUM(COALESCE(r.total, r.qty_satuan * r.qty_paket * r.sbu, 0)) FROM aktivitasv2_rab r JOIN aktivitasv2 a ON a.id = r.id_aktivitasv2 WHERE a.id_matrik_proker = mp_t.id AND COALESCE(a.is_batal, 0) = 0), 0) as TotalAnggaran,
-			COALESCE((SELECT SUM(CASE WHEN a.realisasi IS NOT NULL THEN a.realisasi ELSE COALESCE((SELECT SUM(COALESCE(r2.total, r2.qty_satuan * r2.qty_paket * r2.sbu, 0)) FROM aktivitasv2_rab r2 WHERE r2.id_aktivitasv2 = a.id), 0) END) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp_t.id AND COALESCE(a.is_batal, 0) = 0), 0) as TotalRealisasi,
-			COALESCE((SELECT COUNT(*) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp_t.id AND a.realisasi IS NOT NULL AND COALESCE(a.is_batal, 0) = 0), 0) > 0 as HasRealisasi,
-			COALESCE((SELECT COUNT(*) FROM matrix_proker_dokumen d WHERE d.id_matrik_proker = mp_t.id AND d.deleted_at IS NULL), 0) as TotalDokumen,
-			COALESCE((SELECT COUNT(*) FROM risk_assessments ra WHERE ra.id_mata_program = mp_t.id_mata_program AND (ra.id_fakultas_unit = mp_t.id_fakultas_unit OR mp_t.id_fakultas_unit IS NULL)), 0) as TotalRisiko,
-			COALESCE((SELECT ra.tingkat_risiko_awal FROM risk_assessments ra WHERE ra.id_mata_program = mp_t.id_mata_program AND (ra.id_fakultas_unit = mp_t.id_fakultas_unit OR mp_t.id_fakultas_unit IS NULL) ORDER BY FIELD(ra.tingkat_risiko_awal, 'T', 'M', 'R') ASC LIMIT 1), '') as TingkatRisiko,
-			COALESCE((
-				SELECT GROUP_CONCAT(iri.id_iku ORDER BY iri.id_iku SEPARATOR ',')
-				FROM indikator_renstra_iku iri
-				WHERE iri.id_indikator_renstra = mp_t.id_indikator
-			), '') as IkuList
+			mp_t.updated_at as UpdatedAt
 		`).
 		Joins("LEFT JOIN mata_programv2 prog ON mp_t.id_mata_program = prog.id").
 		Joins("LEFT JOIN master_tahun mt ON prog.id_master_tahun = mt.id").
@@ -254,6 +444,12 @@ func (r *ProkerV3Repository) GetDefaultByUuid(ctx context.Context, uid uuid.UUID
 		Joins("LEFT JOIN v_fakultas_unit fu ON mp_t.id_fakultas_unit = fu.id").
 		Where("mp_t.uuid = ?", uid).
 		First(&row).Error
+
+	if err == nil {
+		slice := []domain.ProkerV3Default{row}
+		r.hydrateProkerAggregates(ctx, slice)
+		row = slice[0]
+	}
 
 	if err != nil {
 		if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -714,25 +910,7 @@ func (r *ProkerV3Repository) GetAll(
 			COALESCE(mp_t.deleted_by_name, '') as DeletedByName,
 			COALESCE(mp_t.catatan_hapus, '') as CatatanHapus,
 			mp_t.created_at as CreatedAt,
-			mp_t.updated_at as UpdatedAt,
-			COALESCE((SELECT COUNT(*) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp_t.id AND COALESCE(a.is_batal, 0) = 0), 0) as TotalAktivitas,
-			COALESCE((SELECT COUNT(*) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp_t.id AND COALESCE(a.is_batal, 0) = 0 AND a.status_verifikator IN ('diterima', 'disetujui', 'terima_verifikator')), 0) as TotalAktivitasTerimaVerifikator,
-			COALESCE((SELECT COUNT(*) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp_t.id AND COALESCE(a.is_batal, 0) = 0 AND a.status_verifikator IN ('ditolak', 'revisi')), 0) as TotalAktivitasTolakVerifikator,
-			COALESCE((SELECT COUNT(*) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp_t.id AND COALESCE(a.is_batal, 0) = 0 AND a.status_verifikator IN ('diajukan', 'menunggu')), 0) as TotalAktivitasDiajukanVerifikator,
-			COALESCE((SELECT COUNT(*) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp_t.id AND COALESCE(a.is_batal, 0) = 0 AND a.terima_anggaran_at IS NOT NULL), 0) as TotalAktivitasTerimaAnggaran,
-			0 as TotalAktivitasTolakAnggaran,
-			COALESCE((SELECT GROUP_CONCAT(CONCAT(a.aktivitas, ': ', a.catatan_evaluator) SEPARATOR '\n---\n') FROM aktivitasv2 a WHERE a.id_matrik_proker = mp_t.id AND COALESCE(a.is_batal, 0) = 0 AND a.catatan_evaluator IS NOT NULL AND a.catatan_evaluator != ''), '') as CatatanVerifikator,
-			COALESCE((SELECT SUM(COALESCE(r.total, r.qty_satuan * r.qty_paket * r.sbu, 0)) FROM aktivitasv2_rab r JOIN aktivitasv2 a ON a.id = r.id_aktivitasv2 WHERE a.id_matrik_proker = mp_t.id AND COALESCE(a.is_batal, 0) = 0), 0) as TotalAnggaran,
-			COALESCE((SELECT SUM(CASE WHEN a.realisasi IS NOT NULL THEN a.realisasi ELSE COALESCE((SELECT SUM(COALESCE(r2.total, r2.qty_satuan * r2.qty_paket * r2.sbu, 0)) FROM aktivitasv2_rab r2 WHERE r2.id_aktivitasv2 = a.id), 0) END) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp_t.id AND COALESCE(a.is_batal, 0) = 0), 0) as TotalRealisasi,
-			COALESCE((SELECT COUNT(*) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp_t.id AND a.realisasi IS NOT NULL AND COALESCE(a.is_batal, 0) = 0), 0) > 0 as HasRealisasi,
-			COALESCE((SELECT COUNT(*) FROM matrix_proker_dokumen d WHERE d.id_matrik_proker = mp_t.id AND d.deleted_at IS NULL), 0) as TotalDokumen,
-			COALESCE((SELECT COUNT(*) FROM risk_assessments ra WHERE ra.id_mata_program = mp_t.id_mata_program AND (ra.id_fakultas_unit = mp_t.id_fakultas_unit OR mp_t.id_fakultas_unit IS NULL)), 0) as TotalRisiko,
-			COALESCE((SELECT ra.tingkat_risiko_awal FROM risk_assessments ra WHERE ra.id_mata_program = mp_t.id_mata_program AND (ra.id_fakultas_unit = mp_t.id_fakultas_unit OR mp_t.id_fakultas_unit IS NULL) ORDER BY FIELD(ra.tingkat_risiko_awal, 'T', 'M', 'R') ASC LIMIT 1), '') as TingkatRisiko,
-			COALESCE((
-				SELECT GROUP_CONCAT(iri.id_iku ORDER BY iri.id_iku SEPARATOR ',')
-				FROM indikator_renstra_iku iri
-				WHERE iri.id_indikator_renstra = mp_t.id_indikator
-			), '') as IkuList
+			mp_t.updated_at as UpdatedAt
 		`).
 		Joins("LEFT JOIN mata_programv2 prog ON mp_t.id_mata_program = prog.id").
 		Joins("LEFT JOIN master_tahun mt ON prog.id_master_tahun = mt.id").
@@ -981,6 +1159,7 @@ func (r *ProkerV3Repository) GetAll(
 	}
 
 	if len(list) > 0 {
+		r.hydrateProkerAggregates(ctx, list)
 		seenMP := make(map[int]bool, len(list))
 		var mpIDs []int
 		for _, item := range list {
@@ -1031,12 +1210,7 @@ func (r *ProkerV3Repository) GetAll(
 					'' as target_unpak,
 					COALESCE(msr.id, 0) as standar_id,
 					COALESCE(msr.uuid, '') as standar_uuid,
-					COALESCE(msr.nama, '') as standar_nama,
-					COALESCE((
-						SELECT GROUP_CONCAT(iri.id_iku ORDER BY iri.id_iku SEPARATOR ',')
-						FROM indikator_renstra_iku iri
-						WHERE iri.id_indikator_renstra = mir.id
-					), '') as iku_list
+					COALESCE(msr.nama, '') as standar_nama
 				`).
 				Joins("JOIN mata_programv2 prog_s ON mptr.id_mata_programv2 = prog_s.id").
 				Joins("LEFT JOIN master_tahun mt_s ON prog_s.id_master_tahun = mt_s.id").
@@ -1044,9 +1218,26 @@ func (r *ProkerV3Repository) GetAll(
 				Joins("LEFT JOIN master_indikator_renstra mir ON tr.indikator = mir.id").
 				Joins("LEFT JOIN master_standar_renstra msr ON mir.id_master_standar = msr.id").
 				Where("mptr.id_mata_programv2 IN ?", mpIDs).
-				Where("(mt_s.tahun IS NULL OR mt_s.tahun = '' OR CAST(tr.tahun AS CHAR) = CAST(mt_s.tahun AS CHAR))").
+				Where("(mt_s.tahun IS NULL OR mt_s.tahun = '' OR tr.tahun = mt_s.tahun)").
 				Order("tr.id ASC").
 				Scan(&allRRows).Error
+		}
+
+		scopeIndSet := make(map[int]struct{})
+		var scopeIndIDs []int
+		for _, rr := range allRRows {
+			if rr.IndikatorID != nil && *rr.IndikatorID > 0 {
+				if _, ok := scopeIndSet[*rr.IndikatorID]; !ok {
+					scopeIndSet[*rr.IndikatorID] = struct{}{}
+					scopeIndIDs = append(scopeIndIDs, *rr.IndikatorID)
+				}
+			}
+		}
+		scopeIkuListMap := r.fetchIkuListMap(ctx, scopeIndIDs)
+		for idx := range allRRows {
+			if allRRows[idx].IndikatorID != nil && *allRRows[idx].IndikatorID > 0 {
+				allRRows[idx].IkuList = scopeIkuListMap[*allRRows[idx].IndikatorID]
+			}
 		}
 
 		type scopeKey struct {
@@ -2599,13 +2790,18 @@ func (r *ProkerV3Repository) GetUserIDByUUID(ctx context.Context, uuid string) (
 }
 
 func (r *ProkerV3Repository) GetFakultasUnitIDByUUIDOrName(ctx context.Context, key string) (*int, error) {
-	if r.db == nil || strings.TrimSpace(key) == "" {
+	trimmed := strings.TrimSpace(key)
+	if r.db == nil || trimmed == "" {
 		return nil, nil
 	}
 	var uid int
-	err := r.db.WithContext(ctx).Table("v_fakultas_unit").Select("id").
-		Where("uuid = ? OR nama_fak_prod_unit = ?", key, key).
-		Take(&uid).Error
+	q := r.db.WithContext(ctx).Table("v_fakultas_unit").Select("id")
+	if _, errParse := uuid.Parse(trimmed); errParse == nil {
+		q = q.Where("uuid = ?", trimmed)
+	} else {
+		q = q.Where("nama_fak_prod_unit = ?", trimmed)
+	}
+	err := q.Take(&uid).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, nil
@@ -2685,21 +2881,46 @@ func (r *ProkerV3Repository) GetCoa(ctx context.Context, search string) ([]domai
 		return nil, errors.New("Database not initialized")
 	}
 
-	query := targetDB.WithContext(ctx).Table(tableName).
-		Select("DISTINCT TRIM(no_akun) as no_akun, TRIM(nama_akun_id) as nama_akun").
-		Where("LENGTH(TRIM(no_akun)) >= 6").
-		Where("TRIM(no_akun) LIKE '5%'").
-		Where("kode_unit = 0").
-		Where("nama_akun_id IS NOT NULL AND TRIM(nama_akun_id) != ''")
+	// shortcut: 10-minute in-memory COA cache; invalidate or shorten if m_coa changes frequently
+	const coaCacheTTL = 10 * time.Minute
+	r.coaCacheMu.RLock()
+	cached := r.coaCache
+	fresh := len(cached) > 0 && time.Since(r.coaCacheAt) < coaCacheTTL
+	r.coaCacheMu.RUnlock()
 
-	if search != "" {
-		s := "%" + strings.ToLower(search) + "%"
-		query = query.Where("(LOWER(TRIM(no_akun)) LIKE ? OR LOWER(nama_akun_id) LIKE ?)", s, s)
+	if !fresh {
+		var loaded []domain.CoaItem
+		err := targetDB.WithContext(ctx).Table(tableName).
+			Select("DISTINCT TRIM(no_akun) as no_akun, TRIM(nama_akun_id) as nama_akun").
+			Where("kode_unit = 0").
+			Where("no_akun LIKE '5%'").
+			Where("CHAR_LENGTH(TRIM(no_akun)) >= 6").
+			Where("nama_akun_id IS NOT NULL AND nama_akun_id != ''").
+			Order("no_akun ASC").
+			Find(&loaded).Error
+		if err != nil {
+			return nil, err
+		}
+		r.coaCacheMu.Lock()
+		r.coaCache = loaded
+		r.coaCacheAt = time.Now()
+		cached = loaded
+		r.coaCacheMu.Unlock()
 	}
 
-	var items []domain.CoaItem
-	err := query.Order("no_akun ASC").Find(&items).Error
-	return items, err
+	q := strings.ToLower(strings.TrimSpace(search))
+	if q == "" {
+		out := make([]domain.CoaItem, len(cached))
+		copy(out, cached)
+		return out, nil
+	}
+	filtered := make([]domain.CoaItem, 0, len(cached))
+	for _, it := range cached {
+		if strings.Contains(strings.ToLower(it.NoAkun), q) || strings.Contains(strings.ToLower(it.NamaAkun), q) {
+			filtered = append(filtered, it)
+		}
+	}
+	return filtered, nil
 }
 
 // =======================================================

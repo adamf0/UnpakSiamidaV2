@@ -148,46 +148,28 @@ func (r *AccountRepository) getExtraRole(ctx context.Context, idUser any) ([]dom
 		return extraRoles, nil
 	}
 
-	// 1. Cek tabel renstra untuk role: auditee, auditor1, dan auditor2
+	// 1. Cek tabel renstra untuk role: auditee, auditor1, dan auditor2 (join v_fakultas_unit sekali di luar UNION)
 	unionRenstraSQL := `
 		SELECT DISTINCT
-			r.tahun,
-			'auditee' AS role,
-			r.fakultas_unit AS id_fakultas_unit,
+			t.tahun,
+			t.role,
+			t.id_fakultas_unit,
 			CASE 
 				WHEN fu.type = 'prodi' AND fu.jenjang IS NOT NULL AND fu.jenjang != '' 
 				THEN CONCAT(fu.nama_fak_prod_unit, ' (', UPPER(fu.jenjang), ')') 
 				ELSE fu.nama_fak_prod_unit 
 			END AS nama_fakultas_unit
-		FROM renstra r
-		LEFT JOIN v_fakultas_unit fu ON r.fakultas_unit = fu.id
-		WHERE r.auditee IN (?)
-		UNION
-		SELECT DISTINCT
-			r.tahun,
-			'auditor1' AS role,
-			r.fakultas_unit AS id_fakultas_unit,
-			CASE 
-				WHEN fu.type = 'prodi' AND fu.jenjang IS NOT NULL AND fu.jenjang != '' 
-				THEN CONCAT(fu.nama_fak_prod_unit, ' (', UPPER(fu.jenjang), ')') 
-				ELSE fu.nama_fak_prod_unit 
-			END AS nama_fakultas_unit
-		FROM renstra r
-		LEFT JOIN v_fakultas_unit fu ON r.fakultas_unit = fu.id
-		WHERE r.auditor1 IN (?)
-		UNION
-		SELECT DISTINCT
-			r.tahun,
-			'auditor2' AS role,
-			r.fakultas_unit AS id_fakultas_unit,
-			CASE 
-				WHEN fu.type = 'prodi' AND fu.jenjang IS NOT NULL AND fu.jenjang != '' 
-				THEN CONCAT(fu.nama_fak_prod_unit, ' (', UPPER(fu.jenjang), ')') 
-				ELSE fu.nama_fak_prod_unit 
-			END AS nama_fakultas_unit
-		FROM renstra r
-		LEFT JOIN v_fakultas_unit fu ON r.fakultas_unit = fu.id
-		WHERE r.auditor2 IN (?)
+		FROM (
+			SELECT r.tahun, 'auditee' AS role, r.fakultas_unit AS id_fakultas_unit
+			FROM renstra r WHERE r.auditee IN (?)
+			UNION ALL
+			SELECT r.tahun, 'auditor1' AS role, r.fakultas_unit AS id_fakultas_unit
+			FROM renstra r WHERE r.auditor1 IN (?)
+			UNION ALL
+			SELECT r.tahun, 'auditor2' AS role, r.fakultas_unit AS id_fakultas_unit
+			FROM renstra r WHERE r.auditor2 IN (?)
+		) t
+		LEFT JOIN v_fakultas_unit fu ON t.id_fakultas_unit = fu.id
 	`
 
 	var renstraRoles []domain.ExtraRole
@@ -217,7 +199,7 @@ func (r *AccountRepository) getExtraRole(ctx context.Context, idUser any) ([]dom
 		END AS nama_fakultas_unit
 	`).
 		Joins("LEFT JOIN v_fakultas_unit fu ON userv3_abac.id_fakultas_unit = fu.id").
-		Where("userv3_abac.id_user IN (?) AND (LOWER(userv3_abac.status) IN ('active', 'aktif') OR userv3_abac.status IS NULL OR userv3_abac.status = '')", userIDs).
+		Where("userv3_abac.id_user IN (?) AND (userv3_abac.status IN ('active', 'aktif') OR userv3_abac.status IS NULL OR userv3_abac.status = '')", userIDs).
 		Group("userv3_abac.tahun, role, userv3_abac.id_fakultas_unit, fu.nama_fak_prod_unit, fu.type, fu.jenjang").
 		Scan(&abacRoles).Error
 

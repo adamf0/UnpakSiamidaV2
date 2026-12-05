@@ -83,15 +83,7 @@ func (r *AktivitasV2Repository) populateProkerSummary(ctx context.Context, where
 			COALESCE(mp.beban_yayasan, 0) as BebanYayasan,
 			COALESCE(mp.is_batal, 0) as IsBatal,
 			COALESCE(mp.catatan_batal, '') as CatatanBatal,
-			mp.deleted_at as DeletedAt,
-			COALESCE((SELECT COUNT(*) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp.id AND COALESCE(a.is_batal, 0) = 0), 0) as TotalAktivitas,
-			COALESCE((SELECT COUNT(*) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp.id AND COALESCE(a.is_batal, 0) = 0 AND a.status_verifikator IN ('diterima', 'disetujui', 'terima_verifikator')), 0) as TotalAktivitasTerimaVerifikator,
-			COALESCE((SELECT COUNT(*) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp.id AND COALESCE(a.is_batal, 0) = 0 AND a.status_verifikator IN ('ditolak', 'revisi')), 0) as TotalAktivitasTolakVerifikator,
-			COALESCE((SELECT COUNT(*) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp.id AND COALESCE(a.is_batal, 0) = 0 AND a.status_verifikator IN ('diajukan', 'menunggu')), 0) as TotalAktivitasDiajukanVerifikator,
-			COALESCE((SELECT COUNT(*) FROM aktivitasv2 a WHERE a.id_matrik_proker = mp.id AND COALESCE(a.is_batal, 0) = 0 AND a.terima_anggaran_at IS NOT NULL), 0) as TotalAktivitasTerimaAnggaran,
-			0 as TotalAktivitasTolakAnggaran,
-			COALESCE((SELECT GROUP_CONCAT(CONCAT(a.aktivitas, ': ', a.catatan_evaluator) SEPARATOR '\n') FROM aktivitasv2 a WHERE a.id_matrik_proker = mp.id AND COALESCE(a.is_batal, 0) = 0 AND a.catatan_evaluator IS NOT NULL AND a.catatan_evaluator != ''), '') as CatatanVerifikator,
-			COALESCE((SELECT SUM(COALESCE(r.total, r.qty_satuan * r.qty_paket * r.sbu, 0)) FROM aktivitasv2_rab r JOIN aktivitasv2 a ON a.id = r.id_aktivitasv2 WHERE a.id_matrik_proker = mp.id AND COALESCE(a.is_batal, 0) = 0), 0) as TotalAnggaran
+			mp.deleted_at as DeletedAt
 		`).
 		Joins("LEFT JOIN v_fakultas_unit fu ON mp.id_fakultas_unit = fu.id").
 		Joins("LEFT JOIN mata_programv2 prog ON mp.id_mata_program = prog.id").
@@ -107,6 +99,42 @@ func (r *AktivitasV2Repository) populateProkerSummary(ctx context.Context, where
 		}
 		return nil, err
 	}
+
+	var agg struct {
+		TotalAktivitas                    int64   `gorm:"column:TotalAktivitas"`
+		TotalAktivitasTerimaVerifikator   int64   `gorm:"column:TotalAktivitasTerimaVerifikator"`
+		TotalAktivitasTolakVerifikator    int64   `gorm:"column:TotalAktivitasTolakVerifikator"`
+		TotalAktivitasDiajukanVerifikator int64   `gorm:"column:TotalAktivitasDiajukanVerifikator"`
+		TotalAktivitasTerimaAnggaran      int64   `gorm:"column:TotalAktivitasTerimaAnggaran"`
+		CatatanVerifikator                string  `gorm:"column:CatatanVerifikator"`
+		TotalAnggaran                     float64 `gorm:"column:TotalAnggaran"`
+	}
+	_ = r.db.WithContext(ctx).Raw(`
+		SELECT
+			COUNT(*) as TotalAktivitas,
+			COALESCE(SUM(CASE WHEN a.status_verifikator IN ('diterima', 'disetujui', 'terima_verifikator') THEN 1 ELSE 0 END), 0) as TotalAktivitasTerimaVerifikator,
+			COALESCE(SUM(CASE WHEN a.status_verifikator IN ('ditolak', 'revisi') THEN 1 ELSE 0 END), 0) as TotalAktivitasTolakVerifikator,
+			COALESCE(SUM(CASE WHEN a.status_verifikator IN ('diajukan', 'menunggu') THEN 1 ELSE 0 END), 0) as TotalAktivitasDiajukanVerifikator,
+			COALESCE(SUM(CASE WHEN a.terima_anggaran_at IS NOT NULL THEN 1 ELSE 0 END), 0) as TotalAktivitasTerimaAnggaran,
+			COALESCE(GROUP_CONCAT(CASE WHEN a.catatan_evaluator IS NOT NULL AND a.catatan_evaluator != '' THEN CONCAT(a.aktivitas, ': ', a.catatan_evaluator) END SEPARATOR '\n'), '') as CatatanVerifikator,
+			COALESCE(SUM(COALESCE(rab.rab_sum, 0)), 0) as TotalAnggaran
+		FROM aktivitasv2 a
+		LEFT JOIN (
+			SELECT r.id_aktivitasv2, SUM(COALESCE(r.total, r.qty_satuan * r.qty_paket * r.sbu, 0)) as rab_sum
+			FROM aktivitasv2_rab r
+			JOIN aktivitasv2 a2 ON a2.id = r.id_aktivitasv2
+			WHERE a2.id_matrik_proker = ? AND COALESCE(a2.is_batal, 0) = 0
+			GROUP BY r.id_aktivitasv2
+		) rab ON rab.id_aktivitasv2 = a.id
+		WHERE a.id_matrik_proker = ? AND COALESCE(a.is_batal, 0) = 0
+	`, mp.ID, mp.ID).Scan(&agg).Error
+	mp.TotalAktivitas = agg.TotalAktivitas
+	mp.TotalAktivitasTerimaVerifikator = agg.TotalAktivitasTerimaVerifikator
+	mp.TotalAktivitasTolakVerifikator = agg.TotalAktivitasTolakVerifikator
+	mp.TotalAktivitasDiajukanVerifikator = agg.TotalAktivitasDiajukanVerifikator
+	mp.TotalAktivitasTerimaAnggaran = agg.TotalAktivitasTerimaAnggaran
+	mp.CatatanVerifikator = agg.CatatanVerifikator
+	mp.TotalAnggaran = agg.TotalAnggaran
 
 	mp.StatusVerifikator, mp.StatusAnggaran = commoninfra.ComputeProkerVerificationStatus(
 		mp.TotalAktivitas,
