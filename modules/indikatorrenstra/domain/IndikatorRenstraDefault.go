@@ -1,6 +1,8 @@
 package domain
 
 import (
+	"time"
+
 	"github.com/google/uuid"
 )
 
@@ -19,4 +21,6 @@ type IndikatorRenstraDefault struct {
 		TargetUnpak *string
 		TargetUnit  *string
 		IkuList     *string
+		CreatedAt   *time.Time
+		UpdatedAt   *time.Time
 }

@@ -110,6 +110,8 @@ func (r *IndikatorRenstraRepository) GetDefaultByUuid(
 			"'' AS TargetUnpak",
 			"'' AS TargetUnit",
 			"(SELECT GROUP_CONCAT(iri.id_iku ORDER BY iri.id_iku SEPARATOR ',') FROM indikator_renstra_iku iri WHERE iri.id_indikator_renstra = i.id) AS IkuList",
+			"i.created_at AS CreatedAt",
+			"i.updated_at AS UpdatedAt",
 		}).
 		Joins("LEFT JOIN master_standar_renstra AS ms ON i.id_master_standar = ms.id").
 		Joins("LEFT JOIN master_indikator_renstra AS p ON i.parent = p.id").
@@ -392,7 +394,9 @@ func (r *IndikatorRenstraRepository) GetAll(
                 SELECT GROUP_CONCAT(iri.id_iku ORDER BY iri.id_iku SEPARATOR ',')
                 FROM indikator_renstra_iku iri
                 WHERE iri.id_indikator_renstra = i.id
-            ) as IkuList
+            ) as IkuList,
+            i.created_at as CreatedAt,
+            i.updated_at as UpdatedAt
 	` + baseFrom + whereClause + orderBy + pagination
 
 	if err := r.db.WithContext(ctx).

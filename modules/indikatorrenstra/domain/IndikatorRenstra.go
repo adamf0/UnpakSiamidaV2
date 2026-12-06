@@ -20,9 +20,11 @@ type IndikatorRenstra struct {
 	Parent         *uint     `gorm:""`
 	Tahun          string    `gorm:"size:255;not null"`
 	TipeTarget     string    `gorm:"size:255;not null"`
-	Operator       *string   `gorm:""`
-	TargetUnpak    *string   `gorm:"-"`
-	TargetUnit     *string   `gorm:"-"`
+	Operator       *string    `gorm:""`
+	TargetUnpak    *string    `gorm:"-"`
+	TargetUnit     *string    `gorm:"-"`
+	CreatedAt      *time.Time `gorm:"column:created_at;autoCreateTime"`
+	UpdatedAt      *time.Time `gorm:"column:updated_at;autoUpdateTime"`
 }
 
 func (IndikatorRenstra) TableName() string {
@@ -57,6 +59,7 @@ func NewIndikatorRenstra(
 		operator = &defaultOp
 	}
 
+	now := time.Now()
 	ir := &IndikatorRenstra{
 		UUID:           uuid.New(),
 		Indikator:      indikator,
@@ -67,6 +70,8 @@ func NewIndikatorRenstra(
 		Operator:       operator,
 		TargetUnpak:    targetUnpak,
 		TargetUnit:     targetUnit,
+		CreatedAt:      &now,
+		UpdatedAt:      &now,
 	}
 
 	ir.Raise(event.IndikatorRenstraCreatedEvent{
@@ -132,6 +137,8 @@ func UpdateIndikatorRenstra(
 
 	prev.TargetUnpak = targetUnpak
 	prev.TargetUnit = targetUnit
+	now := time.Now()
+	prev.UpdatedAt = &now
 
 	prev.Raise(event.IndikatorRenstraUpdatedEvent{
 		EventID:              uuid.New(),
