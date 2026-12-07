@@ -238,7 +238,7 @@ func (r *AktivitasV2Repository) populateProkerSummary(ctx context.Context, where
 					COALESCE(mir.indikator, '') as indikator_kinerja,
 					COALESCE(mir.tipe_target, '') as tipe_target,
 					COALESCE(mir.operator, '') as operator,
-					COALESCE(mir.target_unpak, '') as target_unpak,
+					'' as target_unpak,
 					COALESCE(msr.id, 0) as standar_id,
 					COALESCE(msr.uuid, '') as standar_uuid,
 					COALESCE(msr.nama, '') as standar_nama,

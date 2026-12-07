@@ -7,8 +7,10 @@ import (
 	"io"
 	"net"
 	"net/url"
+	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	commoninfra "UnpakSiamida/common/infrastructure"
@@ -509,7 +511,7 @@ func RBACMiddleware(whitelist []string, whoamiURL string) fiber.Handler {
 			return nil
 		}
 
-		user, err := fetchWhoAmI(token, whoamiURL, c)
+		user, err := resolveWhoAmI(token, whoamiURL, c)
 		if err != nil {
 			return err
 		}
@@ -665,12 +667,95 @@ func RBACMiddleware(whitelist []string, whoamiURL string) fiber.Handler {
 
 //
 // ========================
-// WHOAMI CALL
+// WHOAMI RESOLVER & CALL
 // ========================
 //
 
+type WhoAmIResolver func(ctx context.Context, sid string) (*Account, error)
+
+var (
+	whoAmIResolverMu    sync.RWMutex
+	localWhoAmIResolver WhoAmIResolver
+	whoamiHTTPClient    = &http.Client{
+		Timeout: 10 * time.Second,
+		Transport: &http.Transport{
+			MaxIdleConns:        100,
+			MaxIdleConnsPerHost: 100,
+			IdleConnTimeout:     90 * time.Second,
+		},
+	}
+)
+
+// RegisterWhoAmIResolver registers an in-process resolver for modular monolith mode.
+// Leave unregistered (or set WHOAMI_REMOTE_URL) when the account module runs as a separate HTTP service.
+func RegisterWhoAmIResolver(fn WhoAmIResolver) {
+	whoAmIResolverMu.Lock()
+	localWhoAmIResolver = fn
+	whoAmIResolverMu.Unlock()
+}
+
+func getWhoAmIResolver() WhoAmIResolver {
+	whoAmIResolverMu.RLock()
+	fn := localWhoAmIResolver
+	whoAmIResolverMu.RUnlock()
+	return fn
+}
+
+func resolveWhoAmI(token, whoamiURL string, c *fiber.Ctx) (*Account, error) {
+	if remoteURL := strings.TrimSpace(os.Getenv("WHOAMI_REMOTE_URL")); remoteURL != "" {
+		return fetchWhoAmI(token, remoteURL, c)
+	}
+
+	if resolver := getWhoAmIResolver(); resolver != nil {
+		sid, _ := c.Locals("sid").(string)
+		sid = strings.TrimSpace(sid)
+		if sid == "" {
+			parsedToken, err := parseJWT(token)
+			if err != nil {
+				return nil, c.Status(400).
+					JSON(commoninfra.NewResponseError(logCommonTokenLabel, err.Error()))
+			}
+			claims, err := validateClaims(parsedToken)
+			if err != nil {
+				return nil, c.Status(400).
+					JSON(commoninfra.NewResponseError(logCommonTokenLabel, err.Error()))
+			}
+			if claimSID, ok := claims["sid"].(string); ok {
+				sid = strings.TrimSpace(claimSID)
+				if sid != "" {
+					c.Locals("sid", sid)
+				}
+			}
+		}
+		if sid == "" {
+			return nil, c.Status(400).
+				JSON(commoninfra.NewResponseError(logCommonTokenLabel, "invalid token claims"))
+		}
+
+		ctx := c.UserContext()
+		if ctx == nil {
+			ctx = context.Background()
+		}
+		user, err := resolver(ctx, sid)
+		if err != nil {
+			return nil, commoninfra.HandleError(c, err)
+		}
+		if user == nil {
+			return nil, c.Status(fiber.StatusUnauthorized).
+				JSON(commoninfra.NewResponseError(logCommonRbac, "unauthorized"))
+		}
+		return user, nil
+	}
+
+	return fetchWhoAmI(token, whoamiURL, c)
+}
+
 func fetchWhoAmI(token, whoamiURL string, c *fiber.Ctx) (*Account, error) {
-	req, err := http.NewRequest("GET", whoamiURL, nil)
+	ctx := c.UserContext()
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	req, err := http.NewRequestWithContext(ctx, "GET", whoamiURL, nil)
 	if err != nil {
 		log.Printf("[RBAC] Failed to create request: %v", err)
 		return nil, c.Status(500).
@@ -679,8 +764,7 @@ func fetchWhoAmI(token, whoamiURL string, c *fiber.Ctx) (*Account, error) {
 
 	req.Header.Set("Authorization", "Bearer "+token)
 
-	client := &http.Client{Timeout: 30 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := whoamiHTTPClient.Do(req)
 	if err != nil {
 		log.Printf("[RBAC] Failed to call whoami: %v", err)
 		return nil, c.Status(500).

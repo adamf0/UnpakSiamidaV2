@@ -1797,7 +1797,7 @@ func (r *ProkerV3Repository) GetTargetUnpak(ctx context.Context, tahun, indikato
 		if err := r.db.WithContext(ctx).Table("master_indikator_renstra").
 			Select("indikator").
 			Where("id = ?", indikatorID).
-			First(&indRow).Error; err == nil {
+			Take(&indRow).Error; err == nil {
 			if indRow.Indikator != "" {
 				var sameIDs []int
 				_ = r.db.WithContext(ctx).Table("master_indikator_renstra").Where("indikator = ?", indRow.Indikator).Pluck("id", &sameIDs).Error
@@ -2025,7 +2025,7 @@ func (r *ProkerV3Repository) GetDokumenUnitContextByUuid(ctx context.Context, ui
 		`).
 		Joins("LEFT JOIN v_fakultas_unit fu ON fu.id = mp.id_fakultas_unit").
 		Where("mp.id = ?", doc.IdMatrikProker).
-		First(&unitInfo).Error; err != nil {
+		Take(&unitInfo).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, domain.DokumenProkerNotFound()
 		}
@@ -2377,7 +2377,7 @@ func (r *ProkerV3Repository) UpdateStatus(ctx context.Context, req domain.Update
 				Select("COALESCE(mt.tahun, '') as tahun").
 				Joins("LEFT JOIN master_tahun mt ON prog.id_master_tahun = mt.id").
 				Where("prog.id = ?", *mp.IdMataProgram).
-				First(&mt).Error
+				Take(&mt).Error
 			prokerYear = mt.Tahun
 		}
 
