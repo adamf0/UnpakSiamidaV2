@@ -582,21 +582,44 @@ func RBACMiddleware(whitelist []string, whoamiURL string) fiber.Handler {
 			c.Request().PostArgs().Set("fakultas_unit", activeUnit)
 			c.Request().PostArgs().Set("target", activeUnit)
 		} else if len(user.ExtraRole) > 0 {
-			if fuStr, fuNama := resolveExtraRoleUnit(user.ExtraRole, currentLevel, activeYear); fuStr != "" {
-				c.Locals("fakultas_unit", fuStr)
-				c.Locals("target", fuStr)
-				c.Request().PostArgs().Set("fakultas_unit", fuStr)
-				c.Request().PostArgs().Set("target", fuStr)
-				if fuNama != "" {
-					c.Locals("nama_fakultas_unit", fuNama)
+			matchedExtraRole := false
+			for _, r := range user.ExtraRole {
+				if currentLevel != "" && !strings.EqualFold(r.Role, currentLevel) && currentLevel != "user" {
+					continue
 				}
-			} else if currentLevel != "" && currentLevel != "user" && currentLevel != "auditee" {
-				// University-wide roles (e.g. evaluator/anggaran) must not inherit a unit from another role.
-				c.Locals("fakultas_unit", "")
-				c.Locals("target", "")
-				if !isUserRoute && !isAdmin(user) {
-					c.Request().PostArgs().Del("fakultas_unit")
-					c.Request().PostArgs().Del("target")
+				if activeYear != "" && r.Tahun != "" && r.Tahun != activeYear {
+					continue
+				}
+				if r.IdFakultasUnit > 0 {
+					fuStr := strconv.Itoa(int(r.IdFakultasUnit))
+					c.Locals("fakultas_unit", fuStr)
+					c.Locals("target", fuStr)
+					c.Request().PostArgs().Set("fakultas_unit", fuStr)
+					c.Request().PostArgs().Set("target", fuStr)
+					if r.NamaFakultasUnit != "" {
+						c.Locals("nama_fakultas_unit", r.NamaFakultasUnit)
+					}
+					matchedExtraRole = true
+					break
+				} else if r.NamaFakultasUnit != "" {
+					c.Locals("fakultas_unit", r.NamaFakultasUnit)
+					c.Locals("target", r.NamaFakultasUnit)
+					c.Request().PostArgs().Set("fakultas_unit", r.NamaFakultasUnit)
+					c.Request().PostArgs().Set("target", r.NamaFakultasUnit)
+					matchedExtraRole = true
+					break
+				}
+			}
+			if !matchedExtraRole && (user.FakultasUnit == "" || c.Locals("fakultas_unit") == "") {
+				for _, r := range user.ExtraRole {
+					if r.IdFakultasUnit > 0 {
+						fuStr := strconv.Itoa(int(r.IdFakultasUnit))
+						c.Locals("fakultas_unit", fuStr)
+						c.Locals("target", fuStr)
+						c.Request().PostArgs().Set("fakultas_unit", fuStr)
+						c.Request().PostArgs().Set("target", fuStr)
+						break
+					}
 				}
 			}
 		}
