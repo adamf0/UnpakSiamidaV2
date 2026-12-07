@@ -791,7 +791,7 @@ func (r *IndikatorRenstraRepository) GetDashboardIkuRawData(ctx context.Context,
 	// 3. Ambil matrix_proker
 	var prokerRows []domainindikatorrenstra.ProkerDbRow
 	prokerQuery := r.db.WithContext(ctx).Table("matrix_proker mp").
-		Select("mp.id, COALESCE(mp.id_indikator, 0) as id_indikator, mp.id_fakultas_unit, '' as target_unpak, COALESCE(mp.pic, '') as pic, COALESCE(sfu.nama, '') as unit_nama").
+		Select("mp.id, mp.id_indikator, mp.id_fakultas_unit, mp.target_unpak, mp.pic, COALESCE(sfu.nama, '') as unit_nama").
 		Joins("LEFT JOIN sijamu_fakultas_unit sfu ON sfu.id = mp.id_fakultas_unit").
 		Where("mp.deleted_at IS NULL")
 	if unit != "" && unit != "all" {

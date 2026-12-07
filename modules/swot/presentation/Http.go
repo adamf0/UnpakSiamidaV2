@@ -51,6 +51,9 @@ func CreateSwotHandlerfunc(c *fiber.Ctx) error {
 
 	// Scoping: Non-admin (auditee) dipaksa ke unit miliknya sendiri
 	if level != "admin" {
+		if userFU == "" || userFU == "0" {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Akses ditolak: akun anda belum memiliki unit kerja"})
+		}
 		cmd.FakultasUuid = userFU
 		cmd.IdFakultasUnit = nil
 	} else {
