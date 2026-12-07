@@ -51,6 +51,9 @@ func CreateSwotHandlerfunc(c *fiber.Ctx) error {
 
 	// Scoping: Non-admin (auditee) dipaksa ke unit miliknya sendiri
 	if level != "admin" {
+		if userFU == "" || userFU == "0" {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Akses ditolak: akun anda belum memiliki unit kerja"})
+		}
 		cmd.FakultasUuid = userFU
 		cmd.IdFakultasUnit = nil
 	} else {
@@ -199,7 +202,7 @@ func GetSwotHandlerfunc(c *fiber.Ctx) error {
 	}
 
 	level, userFU := commonpresentation.GetUserInfo(c)
-	if level != "admin" && level != "evaluator" {
+	if level != "admin" && level != "evaluator" && level != "anggaran" && level != "keuangan" {
 		if !helper.MatchUnit(item.IdFakultasUnit, item.UuidFakultasUnit, userFU) {
 			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Akses ditolak: bukan unit anda"})
 		}
@@ -248,12 +251,12 @@ func GetAllSwotsHandlerfunc(c *fiber.Ctx) error {
 	level, userFU := commonpresentation.GetUserInfo(c)
 
 	var targetFU string
-	if level != "admin" && level != "evaluator" {
+	if level != "admin" && level != "evaluator" && level != "anggaran" && level != "keuangan" {
 		// Auditee: mutlak dibatasi hanya unit miliknya
 		if userFU != "" && userFU != "0" {
 			targetFU = userFU
 		} else {
-			targetFU = "NONE"
+			targetFU = "-1"
 		}
 	} else {
 		// Admin / Evaluator: tampilkan semua atau filter pilihan admin
@@ -343,7 +346,7 @@ func GetAllSwotsHandlerfunc(c *fiber.Ctx) error {
 }
 
 func ModuleSwot(app *fiber.App) {
-	roles := []string{"user", "admin", "auditee", "fakultas", "unit", "upml", "upmf", "upms", "evaluator"}
+	roles := []string{"user", "admin", "auditee", "fakultas", "unit", "upml", "upmf", "upms", "evaluator", "anggaran", "keuangan"}
 	whoamiURL := "http://localhost:3000/whoami"
 
 	app.Post("/swot", commonpresentation.JWTMiddleware(), commonpresentation.RBACMiddleware(roles, whoamiURL), CreateSwotHandlerfunc)

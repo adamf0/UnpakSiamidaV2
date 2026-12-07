@@ -117,6 +117,9 @@ func CreateRiskAssessmentHandlerfunc(c *fiber.Ctx) error {
 
 	// Scoping: Non-admin (auditee) dipaksa ke unit miliknya sendiri
 	if level != "admin" {
+		if userFU == "" || userFU == "0" {
+			return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Akses ditolak: akun anda belum memiliki unit kerja"})
+		}
 		cmd.FakultasUuid = userFU
 		cmd.IdFakultasUnit = nil
 	}
@@ -316,7 +319,7 @@ func GetRiskAssessmentHandlerfunc(c *fiber.Ctx) error {
 		return c.Status(fiber.StatusNotFound).JSON(fiber.Map{"error": "Risk assessment not found"})
 	}
 
-	if level != "admin" && level != "evaluator" && !helper.MatchUnit(result.IdFakultasUnit, result.UuidFakultasUnit, userFU) {
+	if level != "admin" && level != "evaluator" && level != "anggaran" && level != "keuangan" && !helper.MatchUnit(result.IdFakultasUnit, result.UuidFakultasUnit, userFU) {
 		return c.Status(fiber.StatusForbidden).JSON(fiber.Map{"error": "Akses ditolak: data milik unit lain"})
 	}
 
@@ -341,10 +344,8 @@ func GetAllRiskAssessmentsHandlerfunc(c *fiber.Ctx) error {
 		// Non-admin (auditee/BPSI/unit/fakultas): batasi mutlak ke unit miliknya
 		if userFU != "" && userFU != "0" {
 			targetFU = userFU
-		} else if qFU := strings.TrimSpace(c.Query("filter_fakultas_unit")); qFU != "" && qFU != "all" {
-			targetFU = qFU
 		} else {
-			targetFU = "NONE"
+			targetFU = "-1"
 		}
 	} else {
 		// Admin / Evaluator: tampilkan semua atau filter pilihan admin
