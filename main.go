@@ -20,6 +20,7 @@ import (
 	"github.com/gofiber/fiber/v2/middleware/helmet"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
+	"gorm.io/gorm/logger"
 
 	commondomain "UnpakSiamida/common/domain"
 
@@ -493,7 +494,9 @@ func NewMySQL() (*gorm.DB, error) {
 			return
 		}
 
-		db, err = gorm.Open(mysql.Open(dsn), &gorm.Config{})
+		db, err = gorm.Open(mysql.Open(dsn), &gorm.Config{
+			Logger: logger.Default.LogMode(logger.Info),
+		})
 		if err != nil {
 			return
 		}
@@ -557,7 +560,9 @@ func NewMySQLIku() (*gorm.DB, error) {
 			}
 		}
 
-		dbIkuConnection, err = gorm.Open(mysql.Open(dsn), &gorm.Config{})
+		dbIkuConnection, err = gorm.Open(mysql.Open(dsn), &gorm.Config{
+			Logger: logger.Default.LogMode(logger.Info),
+		})
 		if err != nil {
 			return
 		}
@@ -620,7 +625,9 @@ func NewMySQLSiakun() (*gorm.DB, error) {
 			}
 		}
 
-		dbSiakunConnection, err = gorm.Open(mysql.Open(dsn), &gorm.Config{})
+		dbSiakunConnection, err = gorm.Open(mysql.Open(dsn), &gorm.Config{
+			Logger: logger.Default.LogMode(logger.Info),
+		})
 		if err != nil {
 			return
 		}
