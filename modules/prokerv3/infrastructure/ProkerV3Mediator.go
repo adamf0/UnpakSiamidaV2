@@ -5,8 +5,8 @@ import (
 	"context"
 
 	checkJadwal "UnpakSiamida/modules/prokerv3/application/CheckJadwalProkerV3"
-	createDokumen "UnpakSiamida/modules/prokerv3/application/CreateProkerDokumen"
 	createJadwal "UnpakSiamida/modules/prokerv3/application/CreateJadwalProkerV3"
+	createDokumen "UnpakSiamida/modules/prokerv3/application/CreateProkerDokumen"
 	create "UnpakSiamida/modules/prokerv3/application/CreateProkerV3"
 	deleteDokumen "UnpakSiamida/modules/prokerv3/application/DeleteDokumenV3"
 	deleteJadwal "UnpakSiamida/modules/prokerv3/application/DeleteJadwalProkerV3"
@@ -44,7 +44,7 @@ func RegisterModuleProkerV3(db *gorm.DB, dbs ...*gorm.DB) error {
 	repoProker := NewProkerV3Repository(db, dbs...)
 	_ = repoProker.EnsureAppSettingsTable(context.Background())
 	_ = repoProker.EnsureDokumenVerifikasiColumns(context.Background())
-	_ = db.AutoMigrate(&domain.JadwalProkerV3{})
+	// _ = db.AutoMigrate(&domain.JadwalProkerV3{})
 
 	// 1. Proker Core CRUD
 	mediatr.RegisterRequestHandler[

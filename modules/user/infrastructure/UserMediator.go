@@ -186,7 +186,7 @@ func RegisterModuleUser(db *gorm.DB, tg commoninfra.TelegramSender) error {
 		eventUser.NewUserCreatedEventHandler(tg),
 	)
 
-	_ = db.AutoMigrate(&domainuser.HistoryEmail{})
+	// _ = db.AutoMigrate(&domainuser.HistoryEmail{})
 
 	commoninfra.RegisterDomainEvent(&eventUser.UserSendAccountEmailEvent{})
 
