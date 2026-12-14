@@ -100,15 +100,14 @@ func ComputeSlotsFromDateRange(start, end time.Time) string {
 	return string(b)
 }
 
-// ResolveTimelineSlots returns raw if it contains valid non-empty slots, otherwise derives slots from [start, end].
+// ResolveTimelineSlots derives canonical slots from [start, end] whenever dates are valid, falling back to raw otherwise.
 func ResolveTimelineSlots(raw string, start, end time.Time) string {
-	if !isEmptySlotJSON(raw) {
-		return strings.TrimSpace(raw)
+	if !start.IsZero() && !end.IsZero() {
+		if derived := ComputeSlotsFromDateRange(start, end); derived != "[]" {
+			return derived
+		}
 	}
-	if start.IsZero() || end.IsZero() {
-		return strings.TrimSpace(raw)
-	}
-	return ComputeSlotsFromDateRange(start, end)
+	return strings.TrimSpace(raw)
 }
 
 type ProkerTimelineV3 struct {
@@ -291,17 +290,15 @@ func UpdateProkerTimelineV3(
 	if tanggalRAkhir != nil {
 		prev.TanggalRAkhir = tanggalRAkhir
 	}
-	if !isEmptySlotJSON(jadwalRk) {
+	if !prev.TanggalRkAwal.IsZero() && !prev.TanggalRkAkhir.IsZero() {
+		prev.JadwalRk = ResolveTimelineSlots(jadwalRk, prev.TanggalRkAwal, prev.TanggalRkAkhir)
+	} else if !isEmptySlotJSON(jadwalRk) {
 		prev.JadwalRk = strings.TrimSpace(jadwalRk)
-	} else if !prev.TanggalRkAwal.IsZero() && !prev.TanggalRkAkhir.IsZero() &&
-		(strings.TrimSpace(jadwalRk) != "" || isEmptySlotJSON(prev.JadwalRk) || tanggalRkAwal != nil || tanggalRkAkhir != nil) {
-		prev.JadwalRk = ComputeSlotsFromDateRange(prev.TanggalRkAwal, prev.TanggalRkAkhir)
 	}
-	if !isEmptySlotJSON(jadwalR) {
+	if prev.TanggalRAwal != nil && prev.TanggalRAkhir != nil {
+		prev.JadwalR = ResolveTimelineSlots(jadwalR, *prev.TanggalRAwal, *prev.TanggalRAkhir)
+	} else if !isEmptySlotJSON(jadwalR) {
 		prev.JadwalR = strings.TrimSpace(jadwalR)
-	} else if prev.TanggalRAwal != nil && prev.TanggalRAkhir != nil &&
-		(strings.TrimSpace(jadwalR) != "" || isEmptySlotJSON(prev.JadwalR) || tanggalRAwal != nil || tanggalRAkhir != nil) {
-		prev.JadwalR = ComputeSlotsFromDateRange(*prev.TanggalRAwal, *prev.TanggalRAkhir)
 	}
 	if strings.TrimSpace(capaian) != "" {
 		prev.Capaian = strings.TrimSpace(capaian)
