@@ -170,6 +170,12 @@ func (h *CreateAktivitasV3CommandHandler) Handle(ctx context.Context, cmd Create
 			tNama = namaAktivitas
 		}
 
+		resolvedRk := domain.ResolveTimelineSlots(tInput.JadwalRk, *rkAwal, *rkAkhir)
+		resolvedR := strings.TrimSpace(tInput.JadwalR)
+		if rAwal != nil && rAkhir != nil {
+			resolvedR = domain.ResolveTimelineSlots(tInput.JadwalR, *rAwal, *rAkhir)
+		}
+
 		timelines = append(timelines, domain.ProkerTimelineV3{
 			UUID:             tlUUID,
 			NoAktivitas:      noAktivitas,
@@ -180,8 +186,8 @@ func (h *CreateAktivitasV3CommandHandler) Handle(ctx context.Context, cmd Create
 			TanggalRkAkhir:   *rkAkhir,
 			TanggalRAwal:     rAwal,
 			TanggalRAkhir:    rAkhir,
-			JadwalRk:         strings.TrimSpace(tInput.JadwalRk),
-			JadwalR:          strings.TrimSpace(tInput.JadwalR),
+			JadwalRk:         resolvedRk,
+			JadwalR:          resolvedR,
 			Capaian:          strings.TrimSpace(tInput.Capaian),
 			Masalah:          strings.TrimSpace(tInput.Masalah),
 			PemecahanMasalah: strings.TrimSpace(tInput.PemecahanMasalah),

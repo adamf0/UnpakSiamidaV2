@@ -2,11 +2,114 @@ package domain
 
 import (
 	common "UnpakSiamida/common/domain"
+	"encoding/json"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 )
+
+var timelineMonthKeys = [12]string{
+	"JANUARI", "FEBRUARI", "MARET", "APRIL", "MEI", "JUNI",
+	"JULI", "AGUSTUS", "SEPTEMBER", "OKTOBER", "NOVEMBER", "DESEMBER",
+}
+
+var timelineWeekRanges = [4]struct {
+	key        string
+	start, end int
+}{
+	{"M1", 1, 7},
+	{"M2", 8, 14},
+	{"M3", 15, 21},
+	{"M4", 22, 31},
+}
+
+func isEmptySlotJSON(raw string) bool {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "[]" || trimmed == "null" {
+		return true
+	}
+	var arr []string
+	if err := json.Unmarshal([]byte(trimmed), &arr); err == nil {
+		return len(arr) == 0
+	}
+	return false
+}
+
+var jakartaLoc = func() *time.Location {
+	if loc, err := time.LoadLocation("Asia/Jakarta"); err == nil {
+		return loc
+	}
+	return time.FixedZone("Asia/Jakarta", 7*3600)
+}()
+
+// ComputeSlotsFromDateRange generates the canonical JSON array of BULAN_Mx slots covered by [start, end].
+func ComputeSlotsFromDateRange(start, end time.Time) string {
+	if start.IsZero() || end.IsZero() {
+		return "[]"
+	}
+	sIn := start.In(jakartaLoc)
+	eIn := end.In(jakartaLoc)
+	s := time.Date(sIn.Year(), sIn.Month(), sIn.Day(), 0, 0, 0, 0, jakartaLoc)
+	e := time.Date(eIn.Year(), eIn.Month(), eIn.Day(), 0, 0, 0, 0, jakartaLoc)
+	if e.Before(s) {
+		return "[]"
+	}
+
+	endYear := e.Year()
+	if endYear > s.Year()+2 {
+		endYear = s.Year() + 2
+	}
+
+	matched := make(map[string]bool)
+	for yr := s.Year(); yr <= endYear; yr++ {
+		for mIdx, mKey := range timelineMonthKeys {
+			month := time.Month(mIdx + 1)
+			lastDay := time.Date(yr, month+1, 0, 0, 0, 0, 0, jakartaLoc).Day()
+			for _, w := range timelineWeekRanges {
+				dStart := w.start
+				if dStart > lastDay {
+					dStart = lastDay
+				}
+				dEnd := w.end
+				if dEnd > lastDay {
+					dEnd = lastDay
+				}
+				weekStart := time.Date(yr, month, dStart, 0, 0, 0, 0, jakartaLoc)
+				weekEnd := time.Date(yr, month, dEnd, 0, 0, 0, 0, jakartaLoc)
+				if !weekEnd.Before(s) && !weekStart.After(e) {
+					matched[mKey+"_"+w.key] = true
+				}
+			}
+		}
+	}
+
+	slots := make([]string, 0, len(matched))
+	for _, mKey := range timelineMonthKeys {
+		for _, w := range timelineWeekRanges {
+			key := mKey + "_" + w.key
+			if matched[key] {
+				slots = append(slots, key)
+			}
+		}
+	}
+	b, err := json.Marshal(slots)
+	if err != nil {
+		return "[]"
+	}
+	return string(b)
+}
+
+// ResolveTimelineSlots returns raw if it contains valid non-empty slots, otherwise derives slots from [start, end].
+func ResolveTimelineSlots(raw string, start, end time.Time) string {
+	if !isEmptySlotJSON(raw) {
+		return strings.TrimSpace(raw)
+	}
+	if start.IsZero() || end.IsZero() {
+		return strings.TrimSpace(raw)
+	}
+	return ComputeSlotsFromDateRange(start, end)
+}
 
 type ProkerTimelineV3 struct {
 	common.Entity    `json:"-"`
@@ -90,6 +193,12 @@ func NewProkerTimelineV3(
 		pic = act.PIC
 	}
 
+	resolvedRk := ResolveTimelineSlots(jadwalRk, tanggalRkAwal, tanggalRkAkhir)
+	resolvedR := strings.TrimSpace(jadwalR)
+	if tanggalRAwal != nil && tanggalRAkhir != nil {
+		resolvedR = ResolveTimelineSlots(jadwalR, *tanggalRAwal, *tanggalRAkhir)
+	}
+
 	tl := &ProkerTimelineV3{
 		UUID:             uid,
 		IdAktivitasV2:    act.ID,
@@ -103,8 +212,8 @@ func NewProkerTimelineV3(
 		TanggalRkAkhir:   tanggalRkAkhir,
 		TanggalRAwal:     tanggalRAwal,
 		TanggalRAkhir:    tanggalRAkhir,
-		JadwalRk:         strings.TrimSpace(jadwalRk),
-		JadwalR:          strings.TrimSpace(jadwalR),
+		JadwalRk:         resolvedRk,
+		JadwalR:          resolvedR,
 		Capaian:          strings.TrimSpace(capaian),
 		Masalah:          strings.TrimSpace(masalah),
 		PemecahanMasalah: strings.TrimSpace(pemecahanMasalah),
@@ -182,11 +291,17 @@ func UpdateProkerTimelineV3(
 	if tanggalRAkhir != nil {
 		prev.TanggalRAkhir = tanggalRAkhir
 	}
-	if strings.TrimSpace(jadwalRk) != "" {
+	if !isEmptySlotJSON(jadwalRk) {
 		prev.JadwalRk = strings.TrimSpace(jadwalRk)
+	} else if !prev.TanggalRkAwal.IsZero() && !prev.TanggalRkAkhir.IsZero() &&
+		(strings.TrimSpace(jadwalRk) != "" || isEmptySlotJSON(prev.JadwalRk) || tanggalRkAwal != nil || tanggalRkAkhir != nil) {
+		prev.JadwalRk = ComputeSlotsFromDateRange(prev.TanggalRkAwal, prev.TanggalRkAkhir)
 	}
-	if strings.TrimSpace(jadwalR) != "" {
+	if !isEmptySlotJSON(jadwalR) {
 		prev.JadwalR = strings.TrimSpace(jadwalR)
+	} else if prev.TanggalRAwal != nil && prev.TanggalRAkhir != nil &&
+		(strings.TrimSpace(jadwalR) != "" || isEmptySlotJSON(prev.JadwalR) || tanggalRAwal != nil || tanggalRAkhir != nil) {
+		prev.JadwalR = ComputeSlotsFromDateRange(*prev.TanggalRAwal, *prev.TanggalRAkhir)
 	}
 	if strings.TrimSpace(capaian) != "" {
 		prev.Capaian = strings.TrimSpace(capaian)
